@@ -12,8 +12,10 @@ from __future__ import annotations
 
 import argparse
 import re
+import struct
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -137,23 +139,28 @@ def t_en_passant_validation():
 
 @test("failed NNUE replacement preserves the active network")
 def t_nnue_replacement_is_transactional():
-    big = ROOT / "nn-c288c895ea92.nnue"
-    small = ROOT / "nn-37f18f62d772.nnue"
-    if not big.is_file() or not small.is_file():
-        return  # CI source builds intentionally do not carry network assets.
+    net = ROOT / "nn-1a298aa575a0.nnue"
+    if not net.is_file():
+        return  # CI source builds without the network asset skip this check.
     fen = "r1bq1rk1/ppp2ppp/2np1n2/4p3/2B1P3/2NP1N2/PPP2PPP/R1BQ1RK1 w - - 4 8"
-    out = run_engine(
-        f"position fen {fen}\neval\n"
-        "setoption name EvalFile value does-not-exist.nnue\neval\n"
-        f"setoption name EvalFile value {small}\neval\nquit\n"
-    )
+    with tempfile.TemporaryDirectory(prefix="hyp_smoke_nnue_") as td:
+        legacy = Path(td) / "legacy-sfnnv10-like.nnue"
+        legacy.write_bytes(struct.pack("<III", 0x6A448A00, 0x8F2344B8, 0) + b"\x00" * 64)
+        out = run_engine(
+            f"uci\nposition fen {fen}\neval\n"
+            "setoption name EvalFile value does-not-exist.nnue\neval\n"
+            f"setoption name EvalFile value {legacy.as_posix()}\neval\nquit\n"
+        )
     values = [
         int(line.split(":", 1)[1].strip())
         for line in out.splitlines()
         if "static eval (cp)" in line
     ]
     assert len(values) == 3 and len(set(values)) == 1, f"active NNUE changed: {values}"
-    assert "incompatible architecture" in out, "wrong-architecture network was not rejected"
+    assert "rejected non-SFNNv16 network" in out, "legacy SFNNv10 file was not rejected"
+    assert "incompatible architecture" not in out and "nnue arch:" not in out, (
+        "legacy SFNNv10 loader appears to be active"
+    )
 
 
 @test("eval startpos returns finite cp")

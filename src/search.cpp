@@ -340,6 +340,11 @@ int NMP_EVAL_BETA_DIV       = 250;    // R58b SHIP (2026-05-23):
                                        // Tombstones for old SPSA at 803:
                                        // 2026-05-12 SPSA campaign regressed at 803;
                                        // 2026-05-14 Joint A+B tried 859, REJECTED.
+                                       // 2026-12-24 sole-SF19 recheck:
+                                       // candidate 240 vs baseline 250 @ 200g
+                                       // 1+0.01 = -5.2 +/- 30.7 Elo
+                                       // (39W-42L-119D candidate perspective).
+                                       // Neutral/negative, REJECTED; keep 250.
     // 600 -> 800 = +8.7 ELO; 800 -> 1200 = -1.7 ELO.
 int PROBCUT_MARGIN          = 802;    // 2026-05-12 SPSA campaign regressed, reverted.
                                        // 2026-05-14 Joint A+B SPSA tried 757, REJECTED (-20.9 ELO).
@@ -1465,6 +1470,13 @@ void Worker::iterative_deepen(Position& pos) {
         for (int pvIdx = 0; pvIdx < multiPv; ++pvIdx) {
             Value windowAlpha = -VALUE_INFINITE, windowBeta = VALUE_INFINITE;
             int   delta = ASPIRATION_DELTA0;
+            // SF19 eval optimism is derived from the root move's average score.
+            {
+                const Color us = pos.side_to_move();
+                const int avg = int(rootMoves[pvIdx].averageScore);
+                optimism[us] = Value(114 * avg / (std::abs(avg) + 85));
+                optimism[Color(us ^ 1)] = Value(-int(optimism[us]));
+            }
             // Tombstone (v13, 2026-05-15): tried widening initial aspiration
             // window 4x for first-own-search (ownSearchIndex == 1) on the
             // theory that TT-cold prevScore at d=3 is unreliable. SPRT
@@ -1529,6 +1541,26 @@ void Worker::iterative_deepen(Position& pos) {
                         rm.effort += nodesAfterMove - nodesBeforeMove;
 
                     if (should_stop()) break;
+
+                    // SF19 root-score EMA used for eval optimism. Weight is
+                    // proportional to this iteration's node effort (scale 32,
+                    // chi 3/2, clamped to 12..24) exactly as SF19 archive.
+                    {
+                        const std::uint64_t N = nodesAfterMove > nodesBeforeMove
+                                              ? nodesAfterMove - nodesBeforeMove : 0;
+                        const std::uint64_t E_prev =
+                            std::max<std::uint64_t>(1, rm.effort - N);
+                        constexpr std::uint64_t Scale = 32;
+                        const std::uint64_t w =
+                            std::clamp<std::uint64_t>((Scale * N * 2) / (N * 2 + 3 * E_prev), 12, 24);
+                        if (rm.averageScore == -VALUE_INFINITE)
+                            rm.averageScore = v;
+                        else
+                            rm.averageScore = Value(
+                                (std::int64_t(v) * std::int64_t(w) +
+                                 std::int64_t(rm.averageScore) * std::int64_t(Scale - w)) /
+                                std::int64_t(Scale));
+                    }
 
                     // 2026-05-17 CRITICAL FIX (replaces an earlier incorrect
                     // attempt): the searched value `v` MUST be stored in
@@ -1917,7 +1949,7 @@ Value Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta, bool is
     // VALUE_DRAW when in check (no further moves can be searched) and
     // evaluate(pos) otherwise. Hypersion previously returned the raw
     // eval unconditionally — meaningless during a check.
-    if (ply >= MAX_PLY)   return inCheck ? VALUE_DRAW : Eval::evaluate(pos);
+    if (ply >= MAX_PLY)   return inCheck ? VALUE_DRAW : Eval::evaluate(pos, optimism[pos.side_to_move()]);
 
     // 2026-05-17 audit #4: same upcoming-repetition alpha-bump as in search().
     // SF18 search.cpp:1505. Doubly important in qsearch where standpat-only
@@ -1948,7 +1980,8 @@ Value Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta, bool is
         bestValue = staticEval = -VALUE_INFINITE;
         ss->staticEval = staticEval;
     } else {
-        Value raw = ttHit && tte->eval() != VALUE_NONE ? tte->eval() : Eval::evaluate(pos);
+        Value raw = ttHit && tte->eval() != VALUE_NONE ? tte->eval()
+                                                       : Eval::evaluate(pos, optimism[pos.side_to_move()]);
         // 2026-05-17 qsearch finding #12: apply correction history in qsearch
         // too. Previously the main search corrected the eval but qsearch's
         // stand-pat used the raw NNUE — so the same position reported
@@ -2109,7 +2142,7 @@ Value Worker::search(Position& pos, Stack* ss, Value alpha, Value beta, Depth de
 
     if (should_stop())   return VALUE_ZERO;
     if (depth <= 0)      return qsearch(pos, ss, alpha, beta, isPv);
-    if (ply >= MAX_PLY)  return Eval::evaluate(pos);
+    if (ply >= MAX_PLY)  return Eval::evaluate(pos, optimism[pos.side_to_move()]);
     if (pos.is_draw(ply))
         return value_draw(nodes.load(std::memory_order_relaxed), limits.contempt);
 
@@ -2398,7 +2431,7 @@ Value Worker::search(Position& pos, Stack* ss, Value alpha, Value beta, Depth de
         // C:\Engine\Engines\berserk-main\berserk-main\src\search.c:81-83,
         // applied at lines 476, 485, 890, 899 in Berserk's search loop.
     } else {
-        rawEval = Eval::evaluate(pos);
+        rawEval = Eval::evaluate(pos, optimism[pos.side_to_move()]);
         staticEval = pawnCorrHist.adjust_capped(pos.side_to_move(), pos.pawn_key(), rawEval, corrCap);
         // 2026-05-18 Tier 1: same contCorrHist blend as above branch.
         if (ply >= 2 && (ss - 1)->currentMove != Move::none()

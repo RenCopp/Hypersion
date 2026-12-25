@@ -24,8 +24,7 @@ DEFAULT_ARCHES = (
     "x86-64-avx512",
 )
 ASSET_NAMES = (
-    "nn-c288c895ea92.nnue",
-    "nn-37f18f62d772.nnue",
+    "nn-1a298aa575a0.nnue",
     "Perfect2023.bin",
 )
 

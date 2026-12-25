@@ -67,14 +67,7 @@ struct {
                                      // think on the opponent's time, so the wall-clock
                                      // optimum can safely be larger.
     std::string bookFile = "Perfect2023.bin";
-    std::string evalFile      = "nn-c288c895ea92.nnue";   // SF18 big default
-    std::string evalFileSmall = "nn-37f18f62d772.nnue";   // SF18 small default
-    // 2026-05-17 audit uci #22: previously the EvalUseSmallOnly UCI option
-    // had no backing field in Options — `setoption name EvalUseSmallOnly
-    // value true` wrote only to nnue.cpp's namespace-static g_small_only_flag.
-    // Now mirrored here so all UCI options live in one struct and tools that
-    // inspect Options state see consistent values.
-    bool evalUseSmallOnly = false;
+    std::string evalFile      = "nn-1a298aa575a0.nnue";   // sole NNUE backend: SF19 SFNNv16
     std::string syzygyPath = "<empty>";
     // Opponent-aware strength matching. When matchOpponent=true and the GUI
     // sends UCI_Opponent (lichess-bot does this automatically), Hypersion
@@ -319,12 +312,7 @@ void cmd_uci() {
               << "option name OwnBook type check default true\n"
               << "option name BookFile type string default Perfect2023.bin\n"
               << "option name BookBestMove type check default false\n"
-              << "option name EvalFile type string default nn-c288c895ea92.nnue\n"
-              << "option name EvalFileSmall type string default nn-37f18f62d772.nnue\n"
-              // Phase 2.5 experiment toggle: force small-net for all positions.
-              // Trades eval accuracy in normal positions for ~3-5x NPS (cache
-              // friendly). Test SPRT vs default before flipping permanently.
-              << "option name EvalUseSmallOnly type check default false\n"
+              << "option name EvalFile type string default nn-1a298aa575a0.nnue\n"
               << "option name SyzygyPath type string default <empty>\n"
               << "option name SyzygyProbeDepth type spin default 1 min 1 max 100\n"
               << "option name Syzygy50MoveRule type check default true\n"
@@ -603,20 +591,6 @@ void cmd_setopt(std::istringstream& is) {
             NNUE::load_big(value);
         }
     }
-    else if (eq("EvalFileSmall"))  {
-        stop_and_wait_search();
-        Options.evalFileSmall = value;
-        if (value.empty() || value == "<empty>") {
-            // small net handled by unified unload()
-        } else {
-            NNUE::load_small(value);
-        }
-    }
-    else if (eq("EvalUseSmallOnly")) {
-        stop_and_wait_search();
-        parse_bool(Options.evalUseSmallOnly);
-        NNUE::set_small_only(Options.evalUseSmallOnly);
-    }
     else if (eq("SyzygyPath"))     {
         stop_and_wait_search();
         Options.syzygyPath = value;
@@ -890,8 +864,7 @@ void loop(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         if (std::string(argv[i]) == "--no-nnue-default") {
             noNnueDefault = true;
-            Options.evalFile      = "<empty>";
-            Options.evalFileSmall = "<empty>";
+            Options.evalFile = "<empty>";
         }
     }
     // Surface compiled SIMD level so users / tournament managers can see
@@ -916,22 +889,19 @@ void loop(int argc, char** argv) {
     if (!Options.bookFile.empty() && Options.bookFile != "<empty>")
         Book::open(Options.bookFile);   // tries CWD; user can override via setoption
 
-    // Auto-load SF18 NNUE networks from the binary's directory if present.
-    // Quiet failure — classical eval kicks in if either or both are missing.
+    // Auto-load the default NNUE network from the binary's directory if
+    // present. SFNNv16 (Stockfish 19) is the sole NNUE backend. Quiet failure
+    // means classical eval takes over if the configured file is missing.
     // Skipped entirely when --no-nnue-default was passed (see top of loop).
     if (!noNnueDefault) {
-        if (!Options.evalFile.empty()      && Options.evalFile      != "<empty>")
-            NNUE::load_big  (Options.evalFile);
-        if (!Options.evalFileSmall.empty() && Options.evalFileSmall != "<empty>")
-            NNUE::load_small(Options.evalFileSmall);
-        // 2026-05-17 audit uci #48: SF18 calls verify_networks() before
-        // entering search; Hypersion silently falls back to classical eval.
+        if (!Options.evalFile.empty() && Options.evalFile != "<empty>")
+            NNUE::load_big(Options.evalFile);
         // Emit a single info string at startup so misconfigured EvalFile /
         // missing .nnue alongside the exe surfaces immediately instead of
         // mystifying users with weak play.
         if (!NNUE::is_loaded())
-            std::cerr << "info string warning: no NNUE network loaded — "
-                         "using classical eval (check EvalFile / EvalFileSmall paths)"
+            std::cerr << "info string warning: no NNUE network loaded - "
+                         "using classical eval (check EvalFile path)"
                       << std::endl;
     }
 

@@ -83,18 +83,104 @@ void Position::init() {
 }
 
 // ---------------------------------------------------------------------------
-// Low-level board mutation
+// Low-level board mutation (with SF19 dirty-threat tracking when dts != null)
 // ---------------------------------------------------------------------------
-void Position::put_piece(Piece pc, Square s) {
+namespace {
+inline void add_dirty_threat(DirtyThreats* dts, bool putPiece, Piece pc,
+                             Piece threatened, Square s, Square threatenedSq) {
+    dts->list.push_back(DirtyThreat(pc, threatened, s, threatenedSq, putPiece));
+}
+constexpr bool can_slider_threat(Piece pc, Piece slider) {
+    return type_of(pc) != QUEEN || type_of(slider) == QUEEN;
+}
+}  // namespace
+
+template<bool ComputeRay>
+void Position::update_piece_threats(Piece pc, bool putPiece, Square s,
+                                    DirtyThreats* dts,
+                                    Bitboard noRaysContaining) const {
+    const Bitboard occupied          = pieces();
+    const auto [bAttacks, rAttacks]  = both_attacks_bb(s, occupied);
+    const Bitboard sliderAttacks     = bAttacks | rAttacks;
+    const Bitboard occupiedNoK       = occupied ^ pieces(KING);
+    const PieceType pt               = type_of(pc);
+    const Bitboard sliders = (pieces(BISHOP, QUEEN) & bAttacks)
+                           | (pieces(ROOK, QUEEN) & rAttacks);
+
+    auto process_sliders = [&](bool addDirectAttacks) {
+        Bitboard b = sliders;
+        while (b) {
+            Square sliderSq = pop_lsb(b);
+            Piece  slider   = board[sliderSq];
+
+            const Bitboard ray        = ray_pass_bb(sliderSq, s);
+            const Bitboard discovered = ray & sliderAttacks & occupiedNoK;
+
+            if (discovered && (ray & noRaysContaining) != noRaysContaining) {
+                const Square threatenedSq = lsb(discovered);
+                const Piece  threatenedPc = board[threatenedSq];
+                if (can_slider_threat(threatenedPc, slider))
+                    add_dirty_threat(dts, !putPiece, slider, threatenedPc, sliderSq, threatenedSq);
+            }
+
+            if (addDirectAttacks && can_slider_threat(pc, slider))
+                add_dirty_threat(dts, putPiece, slider, pc, sliderSq, s);
+        }
+    };
+
+    // Kings emit no direct threats
+    if (pt == KING) {
+        if constexpr (ComputeRay)
+            process_sliders(false);
+        return;
+    }
+
+    const Bitboard threatTargets = pt == PAWN                 ? pieces(KNIGHT, ROOK)
+                                 : pt == BISHOP || pt == ROOK ? pieces(PAWN, KNIGHT) | pieces(BISHOP, ROOK)
+                                                              : occupiedNoK;
+    Bitboard threatened = (pt == BISHOP ? bAttacks
+                          : pt == ROOK   ? rAttacks
+                          : pt == QUEEN  ? sliderAttacks
+                          : pt == PAWN   ? PawnAttacks[color_of(pc)][s]
+                                         : PseudoAttacks[pt][s])
+                        & threatTargets;
+    Bitboard incomingThreats = PseudoAttacks[KNIGHT][s] & pieces(KNIGHT);
+    if (pt == KNIGHT || pt == ROOK)
+        incomingThreats |= (PawnAttacks[WHITE][s] & pieces(BLACK, PAWN))
+                         | (PawnAttacks[BLACK][s] & pieces(WHITE, PAWN));
+
+    while (threatened) {
+        Square threatenedSq = pop_lsb(threatened);
+        Piece  threatenedPc = board[threatenedSq];
+        add_dirty_threat(dts, putPiece, pc, threatenedPc, s, threatenedSq);
+    }
+
+    if constexpr (ComputeRay)
+        process_sliders(true);
+    else
+        incomingThreats |= pt == QUEEN ? sliders & pieces(QUEEN) : sliders;
+
+    while (incomingThreats) {
+        Square srcSq = pop_lsb(incomingThreats);
+        Piece  srcPc = board[srcSq];
+        add_dirty_threat(dts, putPiece, srcPc, pc, srcSq, s);
+    }
+}
+
+void Position::put_piece(Piece pc, Square s, DirtyThreats* dts) {
     board[s] = pc;
     byTypeBB [ALL_PIECES] |= square_bb(s);
     byTypeBB [type_of(pc)] |= square_bb(s);
     byColorBB[color_of(pc)] |= square_bb(s);
     ++pieceCount[pc];
+    if (dts)
+        update_piece_threats(pc, true, s, dts);
 }
 
-void Position::remove_piece(Square s) {
+void Position::remove_piece(Square s, DirtyThreats* dts) {
     Piece pc = board[s];
+    if (dts)
+        update_piece_threats(pc, false, s, dts);
     byTypeBB [ALL_PIECES] ^= square_bb(s);
     byTypeBB [type_of(pc)] ^= square_bb(s);
     byColorBB[color_of(pc)] ^= square_bb(s);
@@ -102,14 +188,28 @@ void Position::remove_piece(Square s) {
     --pieceCount[pc];
 }
 
-void Position::move_piece(Square from, Square to) {
+void Position::move_piece(Square from, Square to, DirtyThreats* dts) {
     Piece pc = board[from];
     Bitboard fromTo = square_bb(from) | square_bb(to);
+    if (dts)
+        update_piece_threats(pc, false, from, dts, fromTo);
     byTypeBB [ALL_PIECES] ^= fromTo;
     byTypeBB [type_of(pc)] ^= fromTo;
     byColorBB[color_of(pc)] ^= fromTo;
     board[from] = NO_PIECE;
     board[to]   = pc;
+    if (dts)
+        update_piece_threats(pc, true, to, dts, fromTo);
+}
+
+void Position::swap_piece(Square s, Piece pc, DirtyThreats* dts) {
+    Piece old = board[s];
+    remove_piece(s);
+    if (dts)
+        update_piece_threats<false>(old, false, s, dts);
+    put_piece(pc, s);
+    if (dts)
+        update_piece_threats<false>(pc, true, s, dts);
 }
 
 // Helper: file→absolute square on the king's home rank, given color.
@@ -159,6 +259,10 @@ Position& Position::set(const std::string& fenStr, StateInfo* si) {
     // are still POD-layout, so byte-zeroing is safe.
     std::memset(static_cast<void*>(this), 0, sizeof(Position));
     std::memset(static_cast<void*>(si),   0, sizeof(StateInfo));
+    // Fresh FEN root: barrier stops lazy accumulator updates from crossing
+    // into a linked pre-existing history chain (Worker::prepare restores
+    // `previous` after set()).
+    si->nnue.sf19.barrier = true;
 
     st = si;
     sideToMove = WHITE;
@@ -380,15 +484,20 @@ Bitboard Position::attackers_to(Square s, Bitboard occupied) const {
 void Position::do_move(Move m, StateInfo& newSt) { do_move(m, newSt, gives_check(m)); }
 
 void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
-    // Copy the rollback fields from the previous state. The cache fields
-    // (key, checkersBB, capturedPiece, etc.) get rewritten below.
+    // Copy the rollback fields from the previous state. Cache fields below
+    // `key` are recomputed; NNUE lazy metadata/dirties are freshly initialized.
     std::memcpy(static_cast<void*>(&newSt), st, offsetof(StateInfo, key));
     newSt.previous = st;
-    // NNUE: clear dirty list + invalidate accumulator slots. NNUE::make_valid
-    // will refill on next eval — see src/nnue.cpp.
-    newSt.dirtyCount = 0;
-    newSt.nnue.valid_big[0]   = newSt.nnue.valid_big[1]   = false;
-    newSt.nnue.valid_small[0] = newSt.nnue.valid_small[1] = false;
+    {
+        SF19AccState& a = newSt.nnue.sf19;
+        a.computed[0] = a.computed[1] = false;
+        a.generation[0] = a.generation[1] = 0;
+        a.barrier = false;
+        a.isNull = false;
+        a.dirtyPiece = DirtyPiece{};
+        a.dirtyThreats.list.clear();
+        a.dirtyPawnPairs = DirtyPawnPairs{};
+    }
     st = &newSt;
 
     Color  us   = sideToMove;
@@ -404,12 +513,25 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
     ++st->rule50;
     ++st->pliesFromNull;
 
+    SF19AccState&   ns   = newSt.nnue.sf19;
+    DirtyPiece&     dp   = ns.dirtyPiece;
+    DirtyThreats&   dts  = ns.dirtyThreats;
+    DirtyPawnPairs& dpps = ns.dirtyPawnPairs;
+
+    dpps.before[WHITE] = pieces(WHITE, PAWN);
+    dpps.before[BLACK] = pieces(BLACK, PAWN);
+    dp.pc        = pc;
+    dp.from      = from;
+    dp.to        = to;
+    dp.remove_sq = SQ_NONE;
+    dp.add_sq    = SQ_NONE;
+    dp.remove_pc = NO_PIECE;
+    dp.add_pc    = NO_PIECE;
+
     if (m.type_of() == MT_CASTLING) {
         // King + rook both move. The MT_CASTLING move stores from = king's
         // start square, to = king's destination (FILE_G or FILE_C on the home
-        // rank — same in standard chess and Chess960). Determine side from
-        // the destination file (works regardless of king's starting file in
-        // Chess960 — king start can be anywhere between B and G).
+        // rank -- same in standard chess and Chess960).
         bool kingSide = file_of(to) == FILE_G;
         CastlingRights cr = (us == WHITE) ? (kingSide ? WHITE_OO : WHITE_OOO)
                                           : (kingSide ? BLACK_OO : BLACK_OOO);
@@ -417,31 +539,35 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
         Square kto   = home_rank_square(us, kingSide ? FILE_G : FILE_C);
         Square rto   = home_rank_square(us, kingSide ? FILE_F : FILE_D);
 
-        remove_piece(from);  remove_piece(rfrom);
-        put_piece(make_piece(us, KING), kto);
-        put_piece(make_piece(us, ROOK), rto);
+        // SF19 do_castling<true> dirty + mutation order: remove both pieces
+        // first (squares can overlap in Chess960), then put king and rook.
+        dp.to        = kto;
+        dp.remove_pc = dp.add_pc = make_piece(us, ROOK);
+        dp.remove_sq = rfrom;
+        dp.add_sq    = rto;
+        remove_piece(from, &dts);
+        remove_piece(rfrom, &dts);
+        put_piece(make_piece(us, KING), kto, &dts);
+        put_piece(make_piece(us, ROOK), rto, &dts);
 
         k ^= Zobrist::psq[make_piece(us, KING)][from] ^ Zobrist::psq[make_piece(us, KING)][kto];
         k ^= Zobrist::psq[make_piece(us, ROOK)][rfrom] ^ Zobrist::psq[make_piece(us, ROOK)][rto];
         st->nonPawnKey[us] ^= Zobrist::psq[make_piece(us, KING)][from] ^ Zobrist::psq[make_piece(us, KING)][kto];
         st->nonPawnKey[us] ^= Zobrist::psq[make_piece(us, ROOK)][rfrom] ^ Zobrist::psq[make_piece(us, ROOK)][rto];
         st->minorKey       ^= Zobrist::psq[make_piece(us, KING)][from] ^ Zobrist::psq[make_piece(us, KING)][kto];
-
-        // NNUE: king and rook each move (from -> to)
-        st->dirtyPiece[0] = { make_piece(us, KING), from,  kto  };
-        st->dirtyPiece[1] = { make_piece(us, ROOK), rfrom, rto  };
-        st->dirtyCount    = 2;
         captured = NO_PIECE;
     } else {
         if (captured != NO_PIECE) {
             Square capsq = to;
             if (m.type_of() == MT_EN_PASSANT) capsq = to + (us == WHITE ? -8 : 8);
-            remove_piece(capsq);
+
+            // EP captured pawn is removed early (SF19 order); a normal
+            // capture's target piece stays on the board until the final
+            // remove_piece(from) + swap_piece(to, ...) mutation below.
+            if (m.type_of() == MT_EN_PASSANT)
+                remove_piece(capsq, &dts);
+
             k ^= Zobrist::psq[captured][capsq];
-
-            // NNUE: captured piece is removed from the board.
-            st->dirtyPiece[st->dirtyCount++] = { captured, capsq, SQ_NONE };
-
             if (type_of(captured) == PAWN) {
                 st->pawnKey ^= Zobrist::psq[captured][capsq];
             } else {
@@ -451,31 +577,37 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
                 if (type_of(captured) == KNIGHT || type_of(captured) == BISHOP || type_of(captured) == KING)
                     st->minorKey ^= Zobrist::psq[captured][capsq];
             }
-            // materialKey: position of the count-th piece in our table; flip the slot we just freed.
-            st->materialKey ^= Zobrist::psq[captured][pieceCount[captured]];
+            // materialKey: the slot freed is the count AFTER removal. For a
+            // normal capture the piece is still counted here (-1); EP already
+            // decremented pieceCount above.
+            st->materialKey ^= Zobrist::psq[captured]
+                [pieceCount[captured] - (m.type_of() != MT_EN_PASSANT ? 1 : 0)];
+            dp.remove_pc = captured;
+            dp.remove_sq = capsq;
             st->rule50 = 0;
+        } else {
+            dp.remove_sq = SQ_NONE;
         }
 
-        // Move the moving piece (or, for promotions, swap pawn for promotion piece).
         if (m.type_of() == MT_PROMOTION) {
             Piece promoPc = make_piece(us, m.promotion_type());
-            remove_piece(from);
-            put_piece(promoPc, to);
+            dp.add_pc = promoPc;
+            dp.add_sq = to;
+            dp.to     = SQ_NONE;
+
             k ^= Zobrist::psq[pc][from] ^ Zobrist::psq[promoPc][to];
-            st->pawnKey      ^= Zobrist::psq[pc][from];
+            // psq[pc][to] is zero on the promotion rank (Zobrist::init).
+            st->pawnKey ^= Zobrist::psq[pc][from];
             st->nonPawnKey[us] ^= Zobrist::psq[promoPc][to];
             if (m.promotion_type() != KING)
                 st->nonPawnMaterial[us] += PieceValue[m.promotion_type()];
             if (m.promotion_type() == KNIGHT || m.promotion_type() == BISHOP)
                 st->minorKey ^= Zobrist::psq[promoPc][to];
-            st->materialKey ^= Zobrist::psq[pc][pieceCount[pc]];
-            st->materialKey ^= Zobrist::psq[promoPc][pieceCount[promoPc] - 1];
-
-            // NNUE: pawn removed from `from`, promoted piece appears on `to`.
-            st->dirtyPiece[st->dirtyCount++] = { pc,      from,    SQ_NONE };
-            st->dirtyPiece[st->dirtyCount++] = { promoPc, SQ_NONE, to      };
+            // Board mutation is deferred; account for counts after removal/add.
+            st->materialKey ^= Zobrist::psq[pc][pieceCount[pc] - 1];
+            st->materialKey ^= Zobrist::psq[promoPc][pieceCount[promoPc]];
+            st->rule50 = 0;
         } else {
-            move_piece(from, to);
             k ^= Zobrist::psq[pc][from] ^ Zobrist::psq[pc][to];
             if (type_of(pc) == PAWN) {
                 st->pawnKey ^= Zobrist::psq[pc][from] ^ Zobrist::psq[pc][to];
@@ -485,9 +617,6 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
                 if (type_of(pc) == KNIGHT || type_of(pc) == BISHOP || type_of(pc) == KING)
                     st->minorKey ^= Zobrist::psq[pc][from] ^ Zobrist::psq[pc][to];
             }
-
-            // NNUE: piece moves from -> to.
-            st->dirtyPiece[st->dirtyCount++] = { pc, from, to };
         }
     }
 
@@ -500,6 +629,8 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
     }
 
     // ---- En passant square ----
+    // Computed against the pre-final-mutation board (equivalent to SF19's
+    // formula; the double-pushed pawn is still at `from`, so exclude `from`).
     if (st->epSquare != SQ_NONE) {
         k ^= Zobrist::enpassant[file_of(st->epSquare)];
         st->epSquare = SQ_NONE;
@@ -511,14 +642,10 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
         const Square king = square<KING>(them);
         while (takers) {
             Square epFrom = pop_lsb(takers);
-            Bitboard occ = (pieces() ^ square_bb(epFrom) ^ square_bb(to))
+            Bitboard occ = (pieces() ^ square_bb(epFrom) ^ square_bb(from))
                          | square_bb(epCandidate);
-            // The just-moved pawn is absent after EP but is still present in
-            // the piece bitboards used by attackers_to(), so mask it out of
-            // the final attacker set.  At least one taker must leave its king
-            // safe before the EP square participates in the position key.
             Bitboard ourAttackers = attackers_to(king, occ)
-                                  & (pieces(us) ^ square_bb(to));
+                                  & (pieces(us) ^ square_bb(from));
             if (!ourAttackers) {
                 st->epSquare = epCandidate;
                 k ^= Zobrist::enpassant[file_of(epCandidate)];
@@ -529,12 +656,33 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
 
     st->capturedPiece = captured;
     st->key           = k;
-    sideToMove        = them;
+
+    // ---- Final board mutation (SF19 order for dirty-threat tracking) ----
+    if (m.type_of() != MT_CASTLING) {
+        Piece toPc = pc;
+        if (m.type_of() == MT_PROMOTION)
+            toPc = make_piece(us, m.promotion_type());
+
+        if (captured != NO_PIECE && m.type_of() != MT_EN_PASSANT) {
+            remove_piece(from, &dts);
+            swap_piece(to, toPc, &dts);
+        } else if (pc == toPc) {
+            move_piece(from, to, &dts);
+        } else {
+            remove_piece(from, &dts);
+            put_piece(toPc, to, &dts);
+        }
+    }
+
+    sideToMove = them;
 
     set_check_info();
     st->checkersBB = givesCheck ? (attackers_to(square<KING>(sideToMove)) & pieces(~sideToMove)) : 0;
 
     recompute_repetition();
+
+    dpps.after[WHITE] = pieces(WHITE, PAWN);
+    dpps.after[BLACK] = pieces(BLACK, PAWN);
 }
 
 // Walk the StateInfo->previous chain looking for matches of the current
@@ -604,15 +752,21 @@ void Position::undo_move(Move m) {
 
 void Position::do_null_move(StateInfo& newSt) {
     // Copy only the rollback fields (everything above `key`). The cached
-    // fields (key, checkers, captured, repetition) are recomputed below;
-    // the NNUE accumulator is invalidated and lazily refilled on next eval
-    // — make_valid() walks back to the parent and inherits its accumulator
-    // since dirtyCount = 0 means no piece moved.
+    // fields (key, checkers, captured, repetition) are recomputed below.
+    // NNUE features are unchanged by a null move: record an empty/no-piece
+    // transition so the lazy accumulator copies the parent's state.
     std::memcpy(static_cast<void*>(&newSt), st, offsetof(StateInfo, key));
     newSt.previous = st;
-    newSt.dirtyCount = 0;
-    newSt.nnue.valid_big[0]   = newSt.nnue.valid_big[1]   = false;
-    newSt.nnue.valid_small[0] = newSt.nnue.valid_small[1] = false;
+    {
+        SF19AccState& a = newSt.nnue.sf19;
+        a.computed[0] = a.computed[1] = false;
+        a.generation[0] = a.generation[1] = 0;
+        a.barrier = false;
+        a.isNull = true;
+        a.dirtyPiece = DirtyPiece{};
+        a.dirtyThreats.list.clear();
+        a.dirtyPawnPairs = DirtyPawnPairs{};
+    }
     // Carry forward the cache fields we need below; key is patched, others
     // are recomputed.
     newSt.key           = st->key;

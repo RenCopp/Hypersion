@@ -321,11 +321,11 @@ bool set_tunable(const std::string& name, int value) {
     return true;
 }
 
-Value evaluate(const Position& pos) {
-    // Stockfish 18 NNUE first if a network is loaded (via UCI EvalFile /
-    // EvalFileSmall). Falls through to classical otherwise.
+Value evaluate(const Position& pos, int optimism) {
+    // Sole NNUE backend: SFNNv16 (Stockfish 19). Classical fallback ignores
+    // optimism.
     if (NNUE::is_loaded())
-        return NNUE::evaluate(pos);
+        return NNUE::evaluate(pos, optimism);
 
     int mg = 0, eg = 0;
     int phase = 0;

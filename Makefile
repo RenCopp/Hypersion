@@ -208,7 +208,7 @@ test_timeman: | $(OBJDIR)
 	./$(TIMEMAN_TEST_TARGET)
 
 bench: build
-	./$(TARGET) bench
+	printf 'uci\nsetoption name Threads value 1\nbench 13\nquit\n' | ./$(TARGET)
 
 # PGO: build with instrumentation, run bench to collect profile, rebuild using
 # the profile. Bench shows ~5-15 % NPS gain on top of the LTO release build,

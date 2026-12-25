@@ -20,7 +20,7 @@ constexpr Value PieceValueEG[PIECE_TYPE_NB] = { 0, 208, 854, 915, 1380, 2682, 0,
 // TempoMG = TempoEG = 28 in eval_params.h.
 
 void  init();
-Value evaluate(const Position& pos);   // returns value from side-to-move's POV
+Value evaluate(const Position& pos, int optimism = 0);   // returns value from side-to-move's POV
 
 // Runtime-mutable eval-parameter dispatch. Returns true if `name` matched
 // a tunable field in Eval::params() and was set to `value`. Used by the

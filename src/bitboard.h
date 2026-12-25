@@ -13,6 +13,7 @@
 #include <cassert>
 #include <cstdint>
 #include <string>
+#include <utility>
 
 #include "types.h"
 
@@ -109,6 +110,8 @@ extern Bitboard     LineBB    [SQUARE_NB][SQUARE_NB];   // through-line a..b ext
 extern Bitboard     BetweenBB [SQUARE_NB][SQUARE_NB];   // squares strictly between a and b (incl. b)
 extern Bitboard     PseudoAttacks[PIECE_TYPE_NB][SQUARE_NB];
 extern Bitboard     PawnAttacks  [COLOR_NB][SQUARE_NB];
+extern Bitboard     PawnPairBB   [SQUARE_NB];
+extern Bitboard     RayPassBB    [SQUARE_NB][SQUARE_NB];
 
 // Magic-bitboard descriptor for one square. The pointer attacks[] is shared
 // across squares within the global RookTable / BishopTable arrays.
@@ -156,6 +159,18 @@ inline Bitboard attacks_bb(Square s, Bitboard occupied) {
 
 // Pawn-attack lookup: PawnAttacks[c][s] = squares attacked by a c-color pawn on s.
 inline Bitboard pawn_attacks_bb(Color c, Square s) { return PawnAttacks[c][s]; }
+
+// Both bishop and rook attacks from s under occupancy (SF19 both_attacks_bb).
+inline std::pair<Bitboard, Bitboard> both_attacks_bb(Square s, Bitboard occupied) {
+    return { attacks_bb<BISHOP>(s, occupied), attacks_bb<ROOK>(s, occupied) };
+}
+
+// SF19 ray_pass_bb(s1, s2): squares on the slider ray from s1 passing
+// through s2 (including s2 and beyond). Only valid for aligned squares.
+inline Bitboard ray_pass_bb(Square s1, Square s2) { return RayPassBB[s1][s2]; }
+
+// SF19 PawnPairBB: squares on same/adjacent file, ranks 2..7, excluding s.
+inline Bitboard pawn_pair_bb(Square s) { return PawnPairBB[s]; }
 
 // "aligned(a,b,c)" → all three squares lie on a common line (rank/file/diag).
 // Used by the pinned-piece logic and SEE.

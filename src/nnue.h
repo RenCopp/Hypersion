@@ -1,17 +1,14 @@
-// Hypersion — Stockfish 18 NNUE evaluator.
+// Hypersion — NNUE evaluator facade.
 //
-// Reads SF18's binary .nnue format (SFNNv10 architecture, FullThreats +
-// HalfKAv2_hm) and runs forward inference. Adapted from HybridChess_v17's
-// self-contained NNUE module — no Stockfish source is linked, the module
-// only needs Hypersion's existing Position / bitboard helpers.
+// The active and only NNUE backend is the Stockfish 19 SFNNv16 implementation
+// in nnue_sf19.cpp/h. It reads the official SF19 network format
+// (nn-1a298aa575a0.nnue): HalfKAv2_hm + FullThreats + PP_3Wide features,
+// 1024-d feature transformer, 8 PSQT/layer stacks.
 //
-// Two networks are supported:
-//   * BIG   — 1024-d FT, with FullThreats features (default `EvalFile`)
-//   * SMALL — 128-d FT, no threats (default `EvalFileSmall`)
-//
-// The eval picks BIG by default and switches to SMALL when material
-// imbalance crosses a threshold (matches SF18's logic). Both networks
-// can be loaded; only one needs to be for the engine to run.
+// The legacy SFNNv10 (Stockfish 18) evaluator is intentionally not part of
+// this build. There is no second accumulator layout or fallback network to
+// conflict with SFNNv16. Classical evaluation remains available only when no
+// SFNNv16 network is loaded (e.g. missing file or --no-nnue-default).
 
 #pragma once
 
@@ -25,37 +22,27 @@ class Position;
 
 namespace hypersion::NNUE {
 
-// Build the threat-feature lookup tables. Cheap; called once at engine
-// startup. Subsequent calls are no-ops.
+// Build SFNNv16 feature-index lookup tables. Cheap; called once at startup.
 void init();
 
-// Load a network from disk. `is_big` selects which slot to fill.
-// Returns true on success. Side-effects: prints info-string lines about
-// the loaded architecture / hashes.
-bool load_big  (const std::string& path);
-bool load_small(const std::string& path);
+// Load an SFNNv16 network from disk. On success replaces the active network
+// transactionally and returns true. Non-SFNNv16 files (including legacy
+// SFNNv10 networks) and malformed files are rejected, leaving any previously
+// active SFNNv16 network untouched.
+bool load_big(const std::string& path);
 
-// True if at least one network slot is populated.
+// True if an SFNNv16 network is loaded.
 bool is_loaded();
 
-// Drop both networks. Frees ~110 MB if a big net was loaded.
+// Drop the active SFNNv16 network; evaluation falls back to classical.
 void unload();
 
-// Invalidate the Finny refresh cache. Call on `ucinewgame` so a fresh
-// game doesn't carry stale piece-set snapshots from the previous game.
+// Retained no-op hook for UCI `ucinewgame` (SFNNv16 state is generation-
+// tagged per position and needs no refresh-cache invalidation).
 void new_game();
 
-// Stockfish 18 NNUE evaluation, returned in centipawns from the side-to-
-// move's perspective. Falls back to VALUE_ZERO if no network is loaded
-// (caller should check is_loaded() first or use evaluate.cpp's dispatch).
-Value evaluate(const Position& pos);
-
-// Force use of the small (128-d FT) net for ALL positions, bypassing
-// the material-based use_small() switch. Phase 2.5 experiment: small
-// net runs 3-5x faster (cache-friendlier), may compensate for the
-// +5-ply depth gap vs SF18 measured in Phase 2.6 runtime observation.
-// Default false (preserves dual-net behavior).
-void set_small_only(bool v);
-bool get_small_only();
+// SFNNv16 evaluation from the side-to-move's perspective. Returns VALUE_ZERO
+// if no network is loaded (callers normally check is_loaded()).
+Value evaluate(const Position& pos, int optimism = 0);
 
 }  // namespace hypersion::NNUE

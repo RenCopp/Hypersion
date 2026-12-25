@@ -26,6 +26,7 @@ struct RootMove {
     Move    pv0      = Move::none();
     Value   score    = -VALUE_INFINITE;
     Value   prevScore= -VALUE_INFINITE;
+    Value   averageScore = -VALUE_INFINITE;
     int     selDepth = 0;
     PVLine  pv;
     // SF18-style "effort" tracking: number of nodes consumed while this root
@@ -164,6 +165,7 @@ private:
     std::vector<RootMove> rootMoves;
     int                   selDepth       = 0;
     int                   completedDepth = 0;
+    Value                 optimism[COLOR_NB] = {0, 0}; // SF19 root-score eval optimism
     // NOTE: tried SF18-style nmpMinPly + verification search at depth>=16.
     // Result: -20.9 +/- 38.3 ELO at 200g 5+0.05.  Hypersion's existing
     // NMP material guard already catches the dangerous false-cutoff cases;

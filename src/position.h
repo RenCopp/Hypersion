@@ -19,32 +19,111 @@
 namespace hypersion {
 
 // ---------------------------------------------------------------------------
-// DirtyPiece — records a single piece transition produced by do_move so the
-// NNUE accumulator can be updated incrementally without re-walking the board.
-// `from = SQ_NONE` means the piece was added (e.g. promotion result).
-// `to   = SQ_NONE` means the piece was removed (capture / pawn promoted away).
-struct DirtyPiece {
-    Piece  pc;
-    Square from;
-    Square to;
+// Fixed-capacity ValueList (Stockfish 19 misc.h::ValueList) -- no allocation.
+// ---------------------------------------------------------------------------
+template<typename T, int MaxSize>
+class ValueList {
+public:
+    int size() const { return size_; }
+    void clear() { size_ = 0; }
+    void push_back(const T& value) {
+        assert(size_ < MaxSize);
+        values_[size_++] = value;
+    }
+    void push_back_if_lt(const T& value, const T& max) {
+        assert(size_ < MaxSize);
+        values_[size_] = value;
+        size_ += (value < max);
+    }
+    const T* begin() const { return values_; }
+    const T* end()   const { return values_ + size_; }
+    const T& operator[](int i) const { return values_[i]; }
+    T* make_space(int count) {
+        T* result = &values_[size_];
+        size_ += count;
+        assert(size_ <= MaxSize);
+        return result;
+    }
+private:
+    T values_[MaxSize];
+    int size_ = 0;
 };
 
-// NNUE accumulator state, one slot per StateInfo. Populated lazily on demand
-// by hypersion::NNUE::make_valid(); evaluate() only walks the search-stack
-// chain and applies DirtyPiece deltas. Sized for the SF18 SFNNv10
-// architecture: big = 1024-d FT, small = 128-d FT.
-//
-// 64-byte alignment matches one cache line — eliminates the rare case where
-// a single accumulator straddles a line boundary and forces two L1d loads.
-// AVX-VNNI operates on 32-byte vectors so this only matters cosmetically for
-// the inner loops, but the cache-line alignment is a free win for streaming.
+// ---------------------------------------------------------------------------
+// DirtyPiece -- records a single piece transition produced by do_move so the
+// NNUE accumulator can be updated incrementally without re-walking the board.
+// Field layout and semantics match Stockfish 19 types.h::DirtyPiece.
+// ---------------------------------------------------------------------------
+struct DirtyPiece {
+    Piece  pc;                    // moved piece (never NO_PIECE)
+    Square from, to;              // to == SQ_NONE for promotions
+    Square remove_sq, add_sq;     // castling / capture / promotion extras
+    Piece  remove_pc, add_pc;
+};
+
+// ---------------------------------------------------------------------------
+// DirtyThreat (Stockfish 19 types.h::DirtyThreat), packed into 32 bits.
+// ---------------------------------------------------------------------------
+struct DirtyThreat {
+    static constexpr int PcSqOffset         = 0;
+    static constexpr int ThreatenedSqOffset = 8;
+    static constexpr int ThreatenedPcOffset = 16;
+    static constexpr int PcOffset           = 20;
+
+    DirtyThreat() { /* don't initialize data */ }
+    explicit DirtyThreat(std::uint32_t raw) : data(raw) {}
+    DirtyThreat(Piece pc, Piece threatened_pc, Square pc_sq, Square threatened_sq, bool add) {
+        data = (std::uint32_t(add) << 31)
+             | (std::uint32_t(pc) << PcOffset)
+             | (std::uint32_t(threatened_pc) << ThreatenedPcOffset)
+             | (std::uint32_t(threatened_sq) << ThreatenedSqOffset)
+             | (std::uint32_t(pc_sq) << PcSqOffset);
+    }
+
+    Piece  pc()            const { return Piece((data >> PcOffset) & 0xf); }
+    Piece  threatened_pc() const { return Piece((data >> ThreatenedPcOffset) & 0xf); }
+    Square threatened_sq() const { return Square((data >> ThreatenedSqOffset) & 0xff); }
+    Square pc_sq()         const { return Square((data >> PcSqOffset) & 0xff); }
+    bool   add()           const { return (data >> 31) != 0; }
+    std::uint32_t raw()    const { return data; }
+
+private:
+    std::uint32_t data;
+};
+
+// Stockfish 19 reserves 96 slots (80 max changes + 16 vector padding); use
+// 128 for extra headroom without affecting the hot accumulator layout much.
+using DirtyThreatList = ValueList<DirtyThreat, 128>;
+
+struct DirtyThreats {
+    DirtyThreatList list;
+};
+
+struct DirtyPawnPairs {
+    Bitboard before[COLOR_NB];
+    Bitboard after[COLOR_NB];
+};
+
+// NNUE accumulator state, one slot per StateInfo. Sole backend is SF19
+// SFNNv16; there is no legacy SFNNv10 accumulator layout in this build.
+// 64-byte alignment matches one cache line for the 1024-lane accumulator.
+// SF19 (SFNNv16) lazy accumulator state: per-perspective i16 accumulator,
+// all 8 PSQT buckets, per-perspective computed flags, and the dirties of the
+// transition from the previous StateInfo to this one.
+struct SF19AccState {
+    alignas(64) std::int16_t acc[2][1024];  // lazily computed per perspective
+    std::int32_t psqtAccumulation[2][8];    // all 8 piece-count buckets
+    std::uint64_t generation[2];            // network generation per perspective
+    bool computed[2];
+    bool barrier;                           // NNUE chain barrier (fresh FEN root state)
+    bool isNull;                            // transparent null-move state (no board change)
+    DirtyPiece     dirtyPiece;              // transition from previous StateInfo
+    DirtyThreats   dirtyThreats;
+    DirtyPawnPairs dirtyPawnPairs;
+};
+
 struct NNUEAccState {
-    alignas(64) std::int16_t big_acc  [2][1024];
-    alignas(64) std::int16_t small_acc[2][128];
-    std::int32_t big_psqt  [2][8];
-    std::int32_t small_psqt[2][8];
-    bool valid_big  [2] = { false, false };
-    bool valid_small[2] = { false, false };
+    SF19AccState sf19;
 };
 
 // StateInfo — one entry per ply on the rollback stack.
@@ -77,16 +156,8 @@ struct StateInfo {
 
     StateInfo* previous;
 
-    // ---- NNUE incremental-update bookkeeping ------------------------------
-    // dirtyPiece[0..dirtyCount) records what do_move changed in piece state
-    // since `previous`. NNUE walks back through the chain applying these.
-    // Worst case: castling = 2 dirty pieces (king + rook), capture-promotion
-    // = 3 (captured + pawn-removed + promo-added). dirtyCount = 0 at root.
-    DirtyPiece   dirtyPiece[3];
-    int          dirtyCount;
-
-    // Lazy NNUE accumulator. Big or small slot is filled on the first eval
-    // call that needs it; cleared (valid flags reset) on each do_move.
+    // Lazy NNUE accumulator + transition dirties. Filled by do_move, computed
+    // lazily per perspective by src/nnue_sf19.cpp::forward().
     NNUEAccState nnue;
 };
 
@@ -110,6 +181,7 @@ public:
 
     // Squares / pieces ------------------------------------------------------
     Piece    piece_on(Square s)             const { return board[s]; }
+    const Piece* piece_array()              const { return board; }
     bool     empty(Square s)                const { return board[s] == NO_PIECE; }
     Square   ep_square()                    const { return st->epSquare; }
 
@@ -206,9 +278,14 @@ public:
     std::string pretty()    const;
 
 private:
-    void put_piece (Piece pc, Square s);
-    void remove_piece(Square s);
-    void move_piece(Square from, Square to);
+    void put_piece (Piece pc, Square s, DirtyThreats* dts = nullptr);
+    void remove_piece(Square s, DirtyThreats* dts = nullptr);
+    void swap_piece(Square s, Piece pc, DirtyThreats* dts = nullptr);
+    void move_piece(Square from, Square to, DirtyThreats* dts = nullptr);
+    template<bool ComputeRay = true>
+    void update_piece_threats(Piece pc, bool putPiece, Square s,
+                              DirtyThreats* dts,
+                              Bitboard noRaysContaining = ~Bitboard(0)) const;
     void set_castling_right(Color c, Square rfrom);
     void set_check_info();
     void set_state();

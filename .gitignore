@@ -89,6 +89,8 @@ testing/*
 !testing/test_uci_lifecycle.py
 !testing/test_smp_soak.py
 !testing/test_uci_fuzz.py
+!testing/test_sfnnv16.py
+!testing/test_sfnnv16_fuzz.py
 !testing/timeman_test.cpp
 !testing/BENCH_SIGNATURE
 tmp_*.txt

@@ -8,21 +8,22 @@ A free, open-source UCI chess engine.
 
 🤖 **Play against Hypersion on Lichess**: [lichess.org/@/Hypersion](https://lichess.org/@/Hypersion) — click the "Challenge" button. The bot accepts standard, rated/casual, Chess960, bullet/blitz/rapid/classical, and supports draw offers + up to 3 takebacks per game.
 
-Hypersion uses an NNUE network for evaluation (Stockfish 18 SFNNv10
-architecture: HalfKAv2_hm features + FullThreats, big network 1024-d FT,
-small network 128-d FT) on top of an alpha-beta search with PVS,
+Hypersion uses an NNUE network for evaluation. The default is the genuine
+Stockfish 19 SFNNv16 architecture (HalfKAv2_hm + FullThreats + PP_3Wide,
+official `nn-1a298aa575a0.nnue`, 1024-d FT, 8 layer stacks) and it is the
+sole NNUE backend in the build. Legacy Stockfish 18 SFNNv10 networks are not
+loaded and are rejected, keeping one accumulator layout and evaluator on top
+of an alpha-beta search with PVS,
 transposition table, aspiration windows, late-move reductions, singular
 extensions, ProbCut, futility/razoring/SEE pruning, and lazy-SMP
 infrastructure.
 
-> **Project status (v3.2):** broad search/move-ordering
-> experimentation is paused. The engine is at a local optimum on its
-> current SF18 NNUE network — 9 SPSA campaigns and dozens of tombstoned
-> experiments have explored the remaining parameter regions. The most
-> realistic remaining ELO ceiling may eventually involve an NNUE retrain,
-> but training and large-scale telemetry are deferred because they require
-> resources outside this project's current scope. Near-term work focuses on
-> correctness, portability, reproducibility, and low-cost measured changes.
+> **Project status (post-v3.2 SFNNv16 overhaul):** the sole NNUE backend is now
+> Stockfish 19 SFNNv16 with the official `nn-1a298aa575a0.nnue` network.
+> The legacy SFNNv10 evaluator was removed from the active build to avoid a
+> second conflicting accumulator layout. Broad search/move-ordering
+> experimentation remains paused; near-term work focuses on correctness,
+> portability, reproducibility, and measured NNUE performance.
 > See [CONTRIBUTING](#contributing) below.
 >
 > **Classical-eval expansion session (2026-05-14)**: classical eval
@@ -35,15 +36,20 @@ infrastructure.
 
 ## Features
 
-- **Evaluation**: SF18-style NNUE inference with incremental accumulator
-  updates, Finny refresh cache, and runtime small/big network selection.
+- **Evaluation**: Stockfish 19 SFNNv16 inference by default (official
+  `nn-1a298aa575a0.nnue`, with AVX2 16-bit accumulation, SF19-style lazy
+  incremental accumulators driven by `DirtyPiece`/`DirtyThreats`/`DirtyPawnPairs`
+  changed-index lists across `StateInfo` history, runtime-dispatched
+  AVX-VNNI FC0 on capable CPUs with AVX2 fallback, and SF19 root-average eval
+  optimism). The legacy SFNNv10 evaluator is removed from this build; only the
+  single SFNNv16 accumulator layout remains.
 - **Search**: PVS + aspiration windows + LMR + singular extensions +
   multi-cut + ProbCut + razoring + futility + SEE move pruning +
   correction history + counter-moves + 2-ply continuation history.
 - **Adaptive strength**: `UCI_LimitStrength` + `UCI_Elo` map a target
   rating from ~500 to ~3300 to a depth cap and move-selection noise.
-- **Build**: single Makefile, AVX2 default, optional AVX-VNNI / AVX-512
-  / native-arch targets, optional 2-pass PGO.
+- **Build**: single Makefile, AVX2 default with runtime AVX-VNNI FC0
+  dispatch, optional AVX-512 / native-arch targets.
 - **Tablebases**: Syzygy probing via the bundled Fathom library.
 - **Opening book**: optional Polyglot `.bin` book.
 
@@ -95,14 +101,16 @@ Architecture targets:
 make build ARCH=x86-64          # SSE2 baseline for older 64-bit CPUs
 make build ARCH=x86-64-avx2     # default; works on most modern CPUs
 make build ARCH=x86-64-bmi2     # adds PEXT (Zen 3+, Ice Lake+)
-make build ARCH=x86-64-avxvnni  # +AVX-VNNI dpbusd (Alder Lake+)
+make build ARCH=x86-64-avxvnni  # compile-time AVX-VNNI dpbusd (Alder Lake+)
 make build ARCH=x86-64-avx512   # AVX-512 (Skylake-X+, Zen 4+)
 make build ARCH=native          # auto-detect via -march=native
 ```
 
-For modern Intel (12th gen+) / AMD (Zen 4+) hardware, the AVX-VNNI build
-is **+29.6 ± 35.6 ELO** over the AVX2 default at 200g 5+0.05 conc=2 —
-recommended for distribution to such users.
+Historically, a dedicated AVX-VNNI build measured **+29.6 ± 35.6 ELO**
+over the AVX2 build in a 200-game `5+0.05` match. The default AVX2 build now
+runtime-dispatches the AVX-VNNI FC0 kernel on capable CPUs with AVX2 fallback,
+so a separate AVX-VNNI build is no longer required; the final release bench
+and strength caveats are documented in the project reports.
 
 Distribution-ready stripped binaries:
 
@@ -116,21 +124,34 @@ debug builds, and the bundled Texel tuner.
 
 ## NNUE network files
 
-The shipping evaluation needs two NNUE files in the engine's working
+The default shipping evaluation needs one NNUE file in the engine's working
 directory:
 
-- `nn-c288c895ea92.nnue` — big network (~104 MB)
-- `nn-37f18f62d772.nnue` — small network (~3 MB)
+- `nn-1a298aa575a0.nnue` - official Stockfish 19 SFNNv16 network (~94 MB)
 
-These are **not** included in the repository. Download instructions and
-direct links: [docs/NNUE.md](docs/NNUE.md).
+Download and verify it with:
 
-If neither file is present, Hypersion falls back to its classical
+```
+py tools/fetch_sf19_network.py
+```
+
+or fetch it manually from the official network mirror and check the SHA-256
+listed in [docs/NNUE.md](docs/NNUE.md).
+
+Legacy SFNNv10 networks (`nn-c288c895ea92.nnue`, `nn-37f18f62d772.nnue`) are
+**not supported by this build**: setting `EvalFile` to one is rejected as
+non-SFNNv16 and leaves the active SFNNv16 network untouched. The protected
+v3.2 source baseline retains the old SFNNv10 implementation if needed.
+
+The SF19 network retains its upstream license/provenance; see
+[docs/NNUE.md](docs/NNUE.md) and the accompanying technical reports.
+
+If no network file is present, Hypersion falls back to its classical
 evaluator. It still plays — just much weaker.
 
 ## Running
 
-After building and dropping the two `.nnue` files next to the executable:
+After building and placing `nn-1a298aa575a0.nnue` next to the executable:
 
 ```
 ./Hypersion
@@ -149,8 +170,7 @@ ChessBase, Scid, Fritz, …) will drive it.
 |---|---|---|---|
 | `Hash` | 64 | spin | TT size in MB |
 | `Threads` | 2 | 1–1024 | Validated lazy-SMP default; use 1 for deterministic benchmarks. |
-| `EvalFile` | `nn-c288c895ea92.nnue` | string | big NNUE network |
-| `EvalFileSmall` | `nn-37f18f62d772.nnue` | string | small NNUE network |
+| `EvalFile` | `nn-1a298aa575a0.nnue` | string | sole supported network format: SF19 SFNNv16 |
 | `SyzygyPath` | empty | string | Syzygy tablebase directory |
 | `BookFile` | `Perfect2023.bin` | string | optional Polyglot book |
 | `OwnBook` | true | check | use the opening book |
@@ -200,8 +220,8 @@ If you're interested in contributing:
   `nnue-pytorch`, train a fresh net on Hypersion self-play data or the
   public Stockfish training datasets (e.g. `linrock/test80-2024` on
   HuggingFace). Drop the resulting `.nnue` file into the engine's
-  working directory; existing NNUE inference loads it with no source
-  changes if architecture matches.
+  working directory; only SFNNv16-format networks (Stockfish 19 architecture)
+  are accepted by this build, so trainer output must match that architecture.
 - **Long-TC SPSA** (deferred unless resources are explicitly available): the session SPSA campaigns ran at
   `nodes=50000` (bullet-equivalent depth ~10-12). LTC-specific tuning
   campaigns (`nodes=500000+` or `tc=60+0.6`) should find further gains.
@@ -236,9 +256,10 @@ Hypersion/
   refresh cache, search-margin retuning for NNUE, and many other parts
   of the engine. Architectural direction was RenCopp's; Claude wrote and
   audited the code under that direction.
-- **Stockfish** — Hypersion uses Stockfish 18's NNUE network files
-  (`nn-c288c895ea92.nnue`, `nn-37f18f62d772.nnue`) and ports its NNUE
-  inference algorithm (HalfKAv2_hm + FullThreats). Both are GPL-3
+- **Stockfish** - The default network is Stockfish 19's official
+  `nn-1a298aa575a0.nnue` (SFNNv16: HalfKAv2_hm + FullThreats + PP_3Wide).
+  The legacy Stockfish 18 SFNNv10 evaluator was removed from the active
+  build to avoid a second conflicting accumulator layout. Stockfish is GPL-3
   licensed and Hypersion inherits that license.
 - **Fathom** — Syzygy tablebase probing (bundled in `src/fathom/`).
 - The chess-programming community at <https://www.chessprogramming.org>.

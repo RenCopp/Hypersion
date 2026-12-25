@@ -20,6 +20,8 @@ Bitboard     LineBB    [SQUARE_NB][SQUARE_NB];
 Bitboard     BetweenBB [SQUARE_NB][SQUARE_NB];
 Bitboard     PseudoAttacks[PIECE_TYPE_NB][SQUARE_NB];
 Bitboard     PawnAttacks  [COLOR_NB][SQUARE_NB];
+Bitboard     PawnPairBB   [SQUARE_NB];
+Bitboard     RayPassBB    [SQUARE_NB][SQUARE_NB];
 
 Magic RookMagics  [SQUARE_NB];
 Magic BishopMagics[SQUARE_NB];
@@ -127,12 +129,17 @@ void init() {
                 std::uint8_t(std::max(std::abs(file_of(a) - file_of(b)),
                                       std::abs(rank_of(a) - rank_of(b))));
 
-    // 2. Knight, king, pawn pseudo-attacks (no occupancy needed).
+    // 2. Knight, king, pawn pseudo-attacks (no occupancy needed), and the
+    // color-independent pawn-pair geometry used by PP_3Wide.
     for (Square s = SQ_A1; s <= SQ_H8; ++s) {
         Bitboard b = square_bb(s);
 
         PawnAttacks[WHITE][s] = pawn_attacks_bb<WHITE>(b);
         PawnAttacks[BLACK][s] = pawn_attacks_bb<BLACK>(b);
+
+        const Bitboard file  = file_bb(s);
+        const Bitboard files = file | shift<EAST>(file) | shift<WEST>(file);
+        PawnPairBB[s] = files & ~(Rank1BB | Rank8BB) & ~b;
 
         // Knight: 8 L-shaped offsets.
         for (int step : { -17, -15, -10, -6, 6, 10, 15, 17 }) {
@@ -167,6 +174,8 @@ void init() {
                                         | square_bb(s1) | square_bb(s2);
                     BetweenBB[s1][s2] =  attacks_bb(pt, s1, square_bb(s2))
                                        & attacks_bb(pt, s2, square_bb(s1));
+                    RayPassBB[s1][s2] =  attacks_bb(pt, s1, 0)
+                                       & (attacks_bb(pt, s2, square_bb(s1)) | square_bb(s2));
                 }
                 BetweenBB[s1][s2] |= square_bb(s2);   // include the destination square
             }

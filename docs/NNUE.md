@@ -1,88 +1,71 @@
-# NNUE network files
+# NNUE network file (Stockfish 19 SFNNv16)
 
-Hypersion's evaluation needs two network files in the engine's working
-directory:
+Hypersion uses **one** NNUE backend and one network file: the genuine
+**Stockfish 19 SFNNv16** architecture. The legacy Stockfish 18 SFNNv10
+big/small evaluator was removed from this build to avoid a second conflicting
+accumulator layout.
 
-| File | Size | Role |
-|---|---|---|
-| `nn-c288c895ea92.nnue` | ~104 MB | big network — used for normal positions |
-| `nn-37f18f62d772.nnue` | ~3 MB | small network — used in lopsided endgames |
+| File | Size | SHA-256 | Role |
+|---|---|---|---|
+| `nn-1a298aa575a0.nnue` | 98,511,183 bytes | `1A298AA575A085434D29027978DC36867FE9C5BCEA9376654B7A8EBA1E52DFC2` | Official Stockfish 19 default network; sole supported NNUE file |
 
-These are the same network files that **Stockfish 18** uses. They are
-**GPL-3 licensed** and not bundled in this repository to keep clones
-small.
+The network is **GPL-3 licensed** and is intentionally not tracked in Git to
+keep source clones small. Place it in the engine's working directory (or next
+to the executable and launch from there).
 
-## Where to download
+## Architecture
 
-The canonical source is the Stockfish download server:
+- SFNNv16 format version `0x6A448AFA`, network hash `0xA85B2205`, FT hash
+  `0xCB685313`, layer-stack hash `0x63337116`.
+- Features: HalfKAv2_hm (22,528) + FullThreats (59,808) + PP_3Wide (4,560)
+  = 86,896 inputs.
+- Dimensions `(86896, 1024, 32, 32, 1)`, 8 PSQT buckets, 8 layer stacks,
+  paired squared/clipped activations, `OutputScale=16`.
+- Evaluator: SF19-style lazy incremental accumulators stored per `StateInfo`
+  (`SF19AccState`: per-perspective i16 accumulators, all 8 PSQT buckets,
+  per-perspective generation/computed flags, and `DirtyPiece`/`DirtyThreats`/
+  `DirtyPawnPairs` transition metadata). Changed-index updates use AVX2 tiled
+  accumulation; `forward()` replays from the nearest computed ancestor or
+  rebuilds with a full refresh at a barrier/king move. The default
+  `ARCH=x86-64-avx2` build runtime-dispatches an AVX-VNNI `fc0_vnni` FC0
+  kernel on capable CPUs and keeps the AVX2 kernel as fallback. Search also
+  uses the SF19 root-average evaluation optimism term.
 
-| File | Direct link |
-|---|---|
-| Big | <https://tests.stockfishchess.org/api/nn/nn-c288c895ea92.nnue> |
-| Small | <https://tests.stockfishchess.org/api/nn/nn-37f18f62d772.nnue> |
+Networks with a different format version, including SFNNv10
+(`nn-c288c895ea92.nnue`, `nn-37f18f62d772.nnue`), are rejected without
+changing the active SFNNv16 network.
 
-Mirrors of the same files often appear at:
+## Download and verify
 
-- <https://github.com/official-stockfish/networks/releases>
-- The Fishtest network archive (linked from the SF README)
-
-Download both and place them in the same directory as the `Hypersion`
-executable (or anywhere the engine's working directory will be at
-runtime).
-
-## On Linux / macOS
-
-```sh
-curl -L -O https://tests.stockfishchess.org/api/nn/nn-c288c895ea92.nnue
-curl -L -O https://tests.stockfishchess.org/api/nn/nn-37f18f62d772.nnue
-```
-
-## On Windows (PowerShell)
+Official Stockfish network release source:
+<https://github.com/official-stockfish/networks/releases> and the Fishtest
+network mirror used by Stockfish. Download `nn-1a298aa575a0.nnue` and verify:
 
 ```powershell
-Invoke-WebRequest -Uri "https://tests.stockfishchess.org/api/nn/nn-c288c895ea92.nnue" -OutFile "nn-c288c895ea92.nnue"
-Invoke-WebRequest -Uri "https://tests.stockfishchess.org/api/nn/nn-37f18f62d772.nnue" -OutFile "nn-37f18f62d772.nnue"
+py tools/fetch_sf19_network.py   # downloads + verifies SHA-256 atomically
+# or manually:
+Get-FileHash nn-1a298aa575a0.nnue -Algorithm SHA256
+# 1A298AA575A085434D29027978DC36867FE9C5BCEA9376654B7A8EBA1E52DFC2
 ```
 
-## Verifying
+## Startup and explicit selection
 
-When Hypersion starts (e.g. via `./Hypersion uci`), it prints the network
-header for each file:
-
-```
-info string nnue arch: Network trained with the https://github.com/official-stockfish/nnue-pytorch trainer.
-info string nnue: FT hash 0x8f2344b8
-info string nnue: threat weights loaded (77MB)
-info string nnue: FT loaded
-info string nnue evaluation using nn-c288c895ea92.nnue (103MiB, (102384, 1024, 15, 32, 1))
-info string nnue arch: Network trained with the https://github.com/official-stockfish/nnue-pytorch trainer.
-info string nnue: FT hash 0x7f234db8
-info string nnue: FT loaded
-info string nnue evaluation using nn-37f18f62d772.nnue (3MiB, (22528, 128, 15, 32, 1))
-```
-
-If you see only the classical evaluator (no `info string nnue` lines),
-the files weren't found. Check the working directory or pass explicit
-paths via UCI:
+On startup Hypersion logs:
 
 ```
-setoption name EvalFile      value /path/to/nn-c288c895ea92.nnue
-setoption name EvalFileSmall value /path/to/nn-37f18f62d772.nnue
+info string nnue_sf19: loaded SFNNv16 network nn-1a298aa575a0.nnue
 ```
 
-## Why these specific files?
+If no valid file is present it prints a warning and falls back to the classical
+evaluator. You can select another SF19-format file at runtime:
 
-Hypersion's NNUE inference code expects the **SF18 SFNNv10** binary
-format (HalfKAv2_hm features + FullThreats, 1024-d FT for the big net,
-128-d FT for the small net). Other Stockfish networks may use different
-architectures and won't load.
+```
+setoption name EvalFile value /path/to/nn-1a298aa575a0.nnue
+```
 
-If a future Stockfish release ships a successor network with the same
-architecture, the file should drop in — but this isn't guaranteed,
-because SF periodically rotates architectures.
+There is no `EvalFileSmall` or `EvalUseSmallOnly` option in this build.
 
 ## License
 
-The network files are released under GPL-3 by the Stockfish project. By
-using them with Hypersion (which is also GPL-3) you are within the
-license terms.
+The Stockfish 19 network and format definitions are GPL-3. Hypersion is also
+GPL-3. Preserve upstream notices when redistributing the network file.
