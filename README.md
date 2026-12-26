@@ -18,12 +18,15 @@ transposition table, aspiration windows, late-move reductions, singular
 extensions, ProbCut, futility/razoring/SEE pruning, and lazy-SMP
 infrastructure.
 
-> **Project status (post-v3.2 SFNNv16 overhaul):** the sole NNUE backend is now
-> Stockfish 19 SFNNv16 with the official `nn-1a298aa575a0.nnue` network.
-> The legacy SFNNv10 evaluator was removed from the active build to avoid a
-> second conflicting accumulator layout. Broad search/move-ordering
-> experimentation remains paused; near-term work focuses on correctness,
-> portability, reproducibility, and measured NNUE performance.
+> **Project status (v4.0 release):** the sole NNUE backend is Stockfish 19
+> SFNNv16 with the official `nn-1a298aa575a0.nnue` network, verified exact
+> against the Stockfish 19 oracle. The legacy SFNNv10 evaluator was removed
+> from the active build to avoid a second conflicting accumulator layout.
+> Version 4.0 adds the C-02 stalemate correctness guards (qsearch stalemate
+> leaf scoring and quiet SEE last-piece guard), clearer missing-network
+> diagnostics, and expanded edge-case/SFNNv16 regression tests. Broad
+> search/move-ordering experimentation remains paused; near-term work focuses
+> on correctness, portability, reproducibility, and measured NNUE performance.
 > See [CONTRIBUTING](#contributing) below.
 >
 > **Classical-eval expansion session (2026-05-14)**: classical eval
@@ -54,6 +57,25 @@ infrastructure.
 - **Opening book**: optional Polyglot `.bin` book.
 
 ## Strength
+
+### Version 4.0 validation status
+
+Version 4.0 is a correctness-focused release on the same sole-SFNNv16
+evaluator as the 3.2 overhaul binary. The C-02 guards fix a depth-1 qsearch
+stalemate leaf scoring artifact (`cp 639` → `cp 0` on
+`6nk/4NK2/6Q1/8/8/8/8/8 w - - 0 1`, `go depth 1 searchmoves e7g8`) and add
+the SF19-style last-piece stalemate exemption to quiet SEE pruning. Evaluator
+oracle parity is unchanged (1100/1100 static positions at optimism
+0/50/114, 5367/5367 move-sequence positions, 7962/7962 unique null-sequence
+FENs). In paired color-reversed matches against the frozen 3.2 final binary,
+the 240-game 5+0.05 prototype triage measured +2.90 ± 23.40 Elo, the
+120-game 30+0.3 guard measured +0.00 ± 22.70 Elo, and the 240-game 10+0.1
+fresh-seed confirmation measured −15.90 ± 19.40 Elo (95% CIs all include
+zero; no statistically resolved strength change). No Elo gain is claimed;
+the release rests on measured correctness.
+
+The tables and historical session notes below describe earlier 3.0/3.2
+measurements and are retained for context.
 
 v3.0 cumulative gains over v2 (sum of 6 SPRT-confirmed shipped
 improvements at TC 5+0.05, conc=6, each measured against the immediate
@@ -168,22 +190,32 @@ ChessBase, Scid, Fritz, …) will drive it.
 
 | Option | Default | Range | Notes |
 |---|---|---|---|
-| `Hash` | 64 | spin | TT size in MB |
+| `Hash` | 64 | 1–65536 | TT size in MB |
+| `Clear Hash` | — | button | clear the transposition table |
 | `Threads` | 2 | 1–1024 | Validated lazy-SMP default; use 1 for deterministic benchmarks. |
+| `MultiPV` | 1 | 1–256 | number of principal variations to report |
 | `EvalFile` | `nn-1a298aa575a0.nnue` | string | sole supported network format: SF19 SFNNv16 |
 | `SyzygyPath` | empty | string | Syzygy tablebase directory |
+| `SyzygyProbeDepth` | 1 | 1–100 | minimum search depth before Syzygy probing |
+| `Syzygy50MoveRule` | true | check | count rule-50 draws when probing tablebases |
+| `SyzygyProbeLimit` | 7 | 0–7 | maximum tablebase pieces to probe (0 disables) |
 | `BookFile` | `Perfect2023.bin` | string | optional Polyglot book |
 | `OwnBook` | true | check | use the opening book |
 | `BookBestMove` | false | check | always pick highest-weight book move |
+| `Ponder` | false | check | advertise pondering support to the GUI |
+| `UCI_Chess960` | false | check | Chess960 castling and notation |
 | `Skill Level` | 20 | 0–20 | weaker play at low values |
 | `UCI_LimitStrength` | false | check | enable Elo limiting |
 | `UCI_Elo` | 1500 | 500–3300 | target rating when limit-strength is on |
 | `UCI_AnalyseMode` | false | check | hint that the GUI is analysing, not playing |
+| `UCI_ShowWDL` | false | check | show win/draw/loss estimates in `info` output |
 | `UCI_Opponent` | empty | string | opponent info from GUI (`<title> <rating> <type> <name>`) |
 | `UCI_MatchOpponent` | false | check | auto-match opponent ELO (offset curve, see below) |
 | `UCI_GameRated` | false | check | per-game rated/casual flag (set by lichess-bot) |
 | `UCI_GameTournament` | false | check | per-game tournament flag — when true, ELO matching applies even in rated games |
-| `Move Overhead` | 30 | spin | ms reserved for GUI / network latency |
+| `PersistCorrHist` | false | check | persist correction history to `CorrHistFile` |
+| `CorrHistFile` | `hypersion_corrhist.bin` | string | correction-history file path |
+| `Move Overhead` | 30 | 0–5000 | ms reserved for GUI / network latency |
 | `Contempt` | 0 | −200 to 200 | draw aversion |
 
 The opponent-matching behavior with `UCI_MatchOpponent=true`:
@@ -209,7 +241,7 @@ Offset curve (bot plays N ELO below opponent rating):
 
 ## Contributing
 
-Hypersion v3.2 currently prioritizes correctness, portability,
+Hypersion v4.0 currently prioritizes correctness, portability,
 reproducible releases, and low-cost measured improvements. Large NNUE training
 and telemetry campaigns are deferred because they require substantially more
 compute; they are not prerequisites for contributing useful work.

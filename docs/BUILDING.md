@@ -82,8 +82,8 @@ make verify           # 5 runs + signature check against testing/BENCH_SIGNATURE
 ```
 
 The UCI bench at Threads=1 with the official SFNNv16 network loaded is
-deterministic: it searches **1,703,492 nodes** and leaves the result in
-`testing/BENCH_SIGNATURE` (currently `1703492`). `make verify` is the
+deterministic: it searches **1,745,916 nodes** and leaves the result in
+`testing/BENCH_SIGNATURE` (currently `1745916`). `make verify` is the
 canonical gate and reads the signature file directly.
 
 The CLI shortcut `./Hypersion bench` bypasses UCI `setoption` handling and
@@ -92,15 +92,14 @@ the deterministic Threads=1 signature. Use `make bench`/`make verify` (or
 send `uci; setoption name Threads value 1; bench 13` over stdin).
 
 The tracked signature is tied to GCC + libstdc++. Clang with libstdc++
-matches it exactly (`1,703,492` nodes); Clang 21 with libc++ is also
-deterministic but lands on `1,755,196` nodes (both verified on clang 21),
-because `std::sort` in `movepick.cpp` leaves equal-score moves in an
-implementation-defined order. The same libc++ difference appears with
-clang `-O0` (no sanitizers) and with ASan/UBSan, so it tracks the C++
-standard library, not sanitizer instrumentation or optimizer level. This
-changes search-tree traversal only, not evaluation: the SF19 oracle parity
-suite matches exactly on both toolchains. Sanitizer builds should use
-`test_smoke.py --skip-bench`.
+matches it exactly (`1,745,916` nodes); Clang 21 with libc++ is also
+deterministic but may land on a different node count, because `std::sort`
+in `movepick.cpp` leaves equal-score moves in an implementation-defined
+order. The same libc++ difference appears with clang `-O0` (no sanitizers)
+and with ASan/UBSan, so it tracks the C++ standard library, not sanitizer
+instrumentation or optimizer level. This changes search-tree traversal
+only, not evaluation: the SF19 oracle parity suite matches exactly on both
+toolchains. Sanitizer builds should use `test_smoke.py --skip-bench`.
 
 If `nn-1a298aa575a0.nnue` is missing, the bench still runs but falls back to
 the classical evaluator and produces a different node count; NNUE determinism

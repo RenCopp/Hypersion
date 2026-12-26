@@ -5,6 +5,7 @@ Covers gaps called out in the refreshed plan (Tier 4 / report 11 C-07):
   * Chess960 perft through the lazy-accumulator StateInfo dirty tracking
   * Chess960 castling (king-destination and king-takes-rook UCI notation)
   * Stalemate / checkmate / mate-in-1 terminal scoring
+  * qsearch stalemate-leaf scoring (depth-1 stalemate capture must score cp 0)
   * 50-move rule boundary (non-mate position drawn at halfmove 100; mate-in-1 at 99)
   * Upcoming-repetition / cyclic shuffle search sanity
   * Syzygy probe enable/disable/malformed-table-dir safety and KQK TB win
@@ -239,6 +240,27 @@ def t_terminal_scores():
     bm = last_bestmove(mate1)
     assert is_mating_move(mate1_fen, bm), f"bestmove {bm} is not checkmate"
     assert re.search(r"score mate 1\b", "\n".join(mate1)), "mate-in-1 not scored as mate 1"
+
+
+@test("qsearch stalemate leaf scores draw at depth 1")
+def t_qsearch_stalemate_leaf():
+    # White Kf7 Qg6 Ne7 vs Black Kh8 Ng8.  Nxg8 leaves Black with a bare king
+    # that is not in check and has no legal move: stalemate.  The qsearch leaf
+    # must score cp 0, not the white stand-pat static evaluation.
+    fen = "6nk/4NK2/6Q1/8/8/8/8/8 w - - 0 1"
+    s = EngineSession()
+    try:
+        s.send(f"position fen {fen}")
+        s.send("go depth 1 searchmoves e7g8")
+        d1 = s.until("bestmove ")
+        s.send(f"position fen {fen}")
+        s.send("go depth 2 searchmoves e7g8")
+        d2 = s.until("bestmove ")
+    finally:
+        s.close()
+    assert final_score(d1) == (0, 0), f"depth-1 stalemate leaf mis-scored: {final_score(d1)}"
+    assert last_bestmove(d1) == "e7g8", f"unexpected depth-1 bestmove {last_bestmove(d1)}"
+    assert final_score(d2) == (0, 0), f"depth-2 stalemate line mis-scored: {final_score(d2)}"
 
 
 @test("50-move boundary: non-mate draw at halfmove 100; mate-in-1 at 99 still mates")

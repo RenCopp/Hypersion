@@ -6,6 +6,7 @@
 
 #include "nnue.h"
 
+#include <fstream>
 #include <iostream>
 
 #include "nnue_sf19.h"
@@ -19,6 +20,13 @@ void init() {
 }
 
 bool load_big(const std::string& path) {
+    {
+        std::ifstream probe(path, std::ios::binary);
+        if (!probe) {
+            std::cerr << "info string nnue_sf19: cannot open " << path << '\n';
+            return false;
+        }
+    }
     if (!SF19::has_sf19_version(path)) {
         std::cerr << "info string nnue_sf19: rejected non-SFNNv16 network " << path
                   << " (only Stockfish 19 SFNNv16 is supported)\n";

@@ -247,6 +247,37 @@ def main() -> int:
             return 1
         print("PASS: non-SFNNv16/legacy network rejected; SFNNv16 stays active")
 
+    # A missing network path must report an open failure, not a format
+    # rejection, and must leave the active SFNNv16 network untouched.
+    with tempfile.TemporaryDirectory(prefix="hyp_missing_net_") as td:
+        missing = Path(td) / "does-not-exist.nnue"
+        out = run_engine(
+            "\n".join(
+                [
+                    "uci",
+                    f"position fen {FEN}",
+                    "eval",
+                    f"setoption name EvalFile value {missing.as_posix()}",
+                    "isready",
+                    f"position fen {FEN}",
+                    "eval",
+                    "quit",
+                ]
+            )
+            + "\n"
+        )
+        vals = static_evals(out)
+        if len(vals) != 2 or vals[0] != vals[1]:
+            print(f"FAIL: missing network changed active SF19 evaluation: {vals}")
+            return 1
+        if "cannot open" not in out:
+            print("FAIL: missing network did not report an open failure")
+            return 1
+        if "rejected non-SFNNv16 network" in out:
+            print("FAIL: missing network was misreported as a format rejection")
+            return 1
+        print("PASS: missing network reports open failure; SFNNv16 stays active")
+
     return 0
 
 

@@ -1,5 +1,66 @@
 # Hypersion CHANGELOG
 
+## 4.0 — C-02 stalemate correctness guards and release hardening (2026-12-26)
+
+### Correctness
+
+- **C-02 qsearch stalemate detection** (`src/search.cpp`): `Worker::qsearch`
+  now counts legal moves tried; with no legal move it returns `mated_in(ply)`
+  when in check and otherwise applies the Stockfish 19 endgame stalemate check
+  (no pawn single push, bare king, last move captured at least a knight, no
+  legal move) to score `VALUE_DRAW`. This fixes a depth-1 stalemate leaf that
+  the 3.2 binary scored as `cp 639` (`6nk/4NK2/6Q1/8/8/8/8/8 w - - 0 1`,
+  `go depth 1 searchmoves e7g8` now scores `cp 0`). Root stalemate was already
+  correct (`bestmove 0000`).
+- **C-02 quiet SEE last-piece guard** (`src/search.cpp`): quiet SEE pruning
+  skips the SEE cutoff when the move sacrifices our last non-pawn piece and
+  `alpha < VALUE_DRAW`, so stalemate-saving sacrifices are still searched.
+- **Missing-network diagnostic** (`src/nnue.cpp`): `NNUE::load_big` probes the
+  file before version classification; a missing `EvalFile` reports
+  `info string nnue_sf19: cannot open <path>` instead of a format rejection,
+  and the previously active SFNNv16 network stays loaded (no evaluator
+  change).
+- **No NNUE evaluator or network changes:** Stockfish 19 SFNNv16 remains the
+  sole NNUE backend; oracle parity is unchanged (1100/1100 static positions at
+  optimism 0/50/114, 5367/5367 move-sequence positions, 7962/7962 unique
+  null-sequence FENs, 0 conflicts, byte-identical to the prior final oracle
+  outputs).
+- **Version and bench signature:** `src/misc.h` and `Makefile` report `4.0`;
+  deterministic `Threads=1 bench 13` is now `1,745,916` nodes (+42,424,
+  +2.49%) and `testing/BENCH_SIGNATURE` is updated.
+
+### Tests and validation
+
+- `testing/test_edge_cases.py`: added deterministic
+  `qsearch stalemate leaf scores draw at depth 1` regression (suite now 9
+  checks). `testing/test_sfnnv16.py`: added missing-network open-failure and
+  active-eval-preservation check.
+- Clean AVX2 rebuild in an isolated tree: fast gates all green (sfnnv16,
+  smoke 12/12, UCI lifecycle 8/8, UCI fuzz 1000 cases, SFNNv16 fuzz 176
+  fixtures, SMP soak 5000 searches across Threads 1/2/4/8/16, edge cases
+  9/9) and clang ASAN+UBSAN gates 6/6 green. Independent SF19 probes built
+  from 4.0 source pass all oracle comparisons.
+- Paired color-reversed matches versus frozen 3.2 final `7F1C1CF5…9484E`
+  (`Threads=1`, `Hash=64`, `OwnBook=false`, `-maxmoves 200`, no eval
+  adjudication, same `nn-1a298aa575a0.nnue`):
+  - 5+0.05 triage prototype (240g, seed 20261291): 35W–33L–172D,
+    +2.90 ± 23.40 Elo, no measurable change;
+  - 30+0.3 slower-TC guard (4.0 candidate, 120g, seed 20261295):
+    8W–8L–104D, +0.00 ± 22.70 Elo, 1,949 s, zero
+    warnings/illegal/timeouts;
+  - fresh-seed confirmation at a different TC (4.0 candidate, 10+0.1, 240g,
+    seed 20261296): 18W–29L–193D, −15.90 ± 19.40 Elo, 1,374 s, zero
+    warnings/illegal/timeouts; 95% CI spans zero (upper ≈ +3.5 Elo), no
+    statistically resolved strength change.
+- No Elo gain is claimed for 4.0; the C-02 changes are correctness fixes with
+  unchanged evaluator parity and bounded neutral paired evidence (the pooled
+  point estimate across the three samples is slightly negative but within
+  noise).
+
+### Release
+
+- {{RELEASE_CHANGELOG}}
+
 ## 3.2 — correctness and release reconciliation (2026-07-31)
 
 ### Correctness and lifecycle

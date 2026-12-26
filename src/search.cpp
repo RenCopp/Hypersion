@@ -2020,6 +2020,7 @@ Value Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta, bool is
                   contHist[0].get(), qPrevMove1, qPrevPiece1,
                   contHist[1].get(), qPrevMove2, qPrevPiece2);
     Move bestMove = Move::none();
+    int  qMoveCount = 0;
 
     // 2026-05-17 audit qs #23: MaxQsearchGain replaced by per-victim
     // PieceValueMG[victim] inside the futility check below. QSEARCH_CAP_GAIN
@@ -2029,6 +2030,7 @@ Value Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta, bool is
     Move m;
     while ((m = mp.next_move()) != Move::none()) {
         if (!pos.legal(m)) continue;
+        ++qMoveCount;
 
         // SEE pruning in qsearch: skip captures that lose material.
         // 2026-05-16 threshold widened to TB-loss range (was MATE_IN_MAX).
@@ -2105,8 +2107,22 @@ Value Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta, bool is
         }
     }
 
-    if (inCheck && bestValue == -VALUE_INFINITE)
-        return mated_in(ply);
+    if (qMoveCount == 0) {
+        if (inCheck)
+            return mated_in(ply);
+        // SF19 search.cpp:1863-1868: only check for stalemate under specific
+        // conditions (no pawn push, bare king, last move captured >= knight,
+        // and no legal move exists). Without this guard a stalemate leaf
+        // reached in qsearch is scored as a normal stand-pat node.
+        Color us = pos.side_to_move();
+        Bitboard pawns = pos.pieces(us, PAWN);
+        Bitboard singlePush = us == WHITE ? shift<NORTH>(pawns) : shift<SOUTH>(pawns);
+        if (!(singlePush & ~pos.pieces())
+            && !pos.non_pawn_material(us)
+            && type_of(pos.captured_piece()) >= KNIGHT
+            && MoveList<LEGAL>(pos).size() == 0)
+            bestValue = VALUE_DRAW;
+    }
 
     // 2026-05-17 qsearch finding #14/#29: SF18:1706-1707 averages a
     // non-decisive fail-high bestValue toward beta before TT-storing,
@@ -2945,7 +2961,14 @@ Value Worker::search(Position& pos, Stack* ss, Value alpha, Value beta, Depth de
                 // Result: -47 ELO at 200 games. Reinforces the round-9
                 // lesson: opponentWorsening helps subtree elision but
                 // hurts per-move within-subtree decisions.
-                if (depth <= 8 && !pos.see_ge(m, Value(SEE_QUIET_MARGIN * depth)))
+                // SF19 search.cpp:1191-1195: avoid pruning a sacrifice of the
+                // last non-pawn piece for stalemate when we are not already
+                // winning (alpha < VALUE_DRAW).
+                if (depth <= 8
+                    && (alpha >= VALUE_DRAW
+                        || pos.non_pawn_material(pos.side_to_move())
+                               != Eval::PieceValueMG[type_of(pos.piece_on(m.from_sq()))])
+                    && !pos.see_ge(m, Value(SEE_QUIET_MARGIN * depth)))
                     continue;
 
                 // R56 retest (2026-05-21): Obsidian/SF18 continuation-history

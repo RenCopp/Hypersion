@@ -44,7 +44,7 @@ public:
 
 // Engine metadata — bumped for each public release.
 constexpr const char* ENGINE_NAME    = "Hypersion";
-constexpr const char* ENGINE_VERSION = "3.2";
+constexpr const char* ENGINE_VERSION = "4.0";
 constexpr const char* ENGINE_AUTHOR  = "RenCopp";
 
 std::string engine_id();
