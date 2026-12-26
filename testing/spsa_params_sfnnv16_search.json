@@ -1,0 +1,16 @@
+[
+  {"name": "NMP_EVAL_BETA_DIV", "default": 250, "min": 170, "max": 360, "step": 15, "learn": 1.2,
+   "comment": "Null-move pruning eval divisor; 240 was rejected vs 250 at 200g in Dec 2026."},
+  {"name": "PROBCUT_MARGIN", "default": 802, "min": 650, "max": 1000, "step": 30, "learn": 2.0,
+   "comment": "ProbCut beta margin; shares eval-scale sensitivity with NMP."},
+  {"name": "ASPIRATION_DELTA0", "default": 50, "min": 34, "max": 76, "step": 3, "learn": 0.25,
+   "comment": "Initial aspiration window half-width."},
+  {"name": "QSEARCH_CAP_GAIN", "default": 3221, "min": 2500, "max": 4100, "step": 120, "learn": 8.0,
+   "comment": "Quiescence delta-pruning cap gain."},
+  {"name": "LMR_STATSCORE_DIV", "default": 7938, "min": 6000, "max": 10500, "step": 350, "learn": 24.0,
+   "comment": "LMR statScore divisor; interacts with history-driven reductions."},
+  {"name": "HIST_BONUS_CAP", "default": 2065, "min": 1750, "max": 2450, "step": 80, "learn": 5.0,
+   "comment": "History bonus saturation cap."},
+  {"name": "HIST_MALUS_CAP", "default": 2065, "min": 1750, "max": 2600, "step": 80, "learn": 5.0,
+   "comment": "History malus saturation cap; split from bonus so SPSA can test the SF ratio at TC."}
+]

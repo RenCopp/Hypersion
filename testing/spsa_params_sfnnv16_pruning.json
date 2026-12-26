@@ -1,0 +1,16 @@
+[
+  {"name": "RFP_MARGIN_PER_DEPTH", "default": 240, "min": 160, "max": 320, "step": 12, "learn": 1.0,
+   "comment": "Reverse futility margin per depth ply; interacts with LMR and razor."},
+  {"name": "RAZOR_MARGIN_BASE", "default": 852, "min": 680, "max": 1020, "step": 40, "learn": 3.0,
+   "comment": "Razoring base margin (depth-1, non-PV)."},
+  {"name": "RAZOR_MARGIN_PER_DEPTH", "default": 383, "min": 300, "max": 470, "step": 16, "learn": 1.2,
+   "comment": "Razoring margin per depth ply."},
+  {"name": "FUTIL_MARGIN_PER_DEPTH", "default": 397, "min": 310, "max": 490, "step": 16, "learn": 1.2,
+   "comment": "Futility margin per depth ply."},
+  {"name": "FUTIL_MARGIN_BASE", "default": 385, "min": 300, "max": 480, "step": 16, "learn": 1.2,
+   "comment": "Futility base margin."},
+  {"name": "SEE_QUIET_MARGIN", "default": -181, "min": -240, "max": -120, "step": 8, "learn": 0.6,
+   "comment": "SEE pruning threshold for quiet moves."},
+  {"name": "SEE_CAPT_MARGIN", "default": -252, "min": -320, "max": -190, "step": 8, "learn": 0.6,
+   "comment": "SEE pruning threshold for captures."}
+]
