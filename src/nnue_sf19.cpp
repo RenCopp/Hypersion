@@ -27,7 +27,7 @@
 #include <string>
 #include <vector>
 
-#if defined(__AVX2__)
+#if defined(__AVX2__) || (defined(__GNUC__) && (defined(__x86_64__) || defined(__amd64__)))
     #include <immintrin.h>
 #endif
 
