@@ -59,7 +59,17 @@
 
 ### Release
 
-- {{RELEASE_CHANGELOG}}
+- Published as GitHub release **Hypersion 4.0** at tag `v4.0` with five
+  stripped Windows builds (`x86-64`, `x86-64-avx2`, `x86-64-bmi2`,
+  `x86-64-avxvnni`, `x86-64-avx512`), `Hypersion-4.0-source.tar.gz`,
+  `Hypersion-4.0-windows-complete.zip`, `release-manifest.json`, and
+  `SHA256SUMS`.
+- The stripped AVX2 release binary was re-validated directly: all seven
+  validation gates pass (sfnnv16, smoke 12/12, UCI lifecycle 8/8, UCI fuzz
+  1000, SFNNv16 fuzz 176, SMP soak 5000, edge cases 9/9) and
+  `Threads=1 bench 13` is `1,745,916` nodes. The `x86-64` and `bmi2` builds
+  also pass smoke 12/12 and edge cases 9/9; `avxvnni` and `avx512` are
+  build-only on this host.
 
 ## 3.2 — correctness and release reconciliation (2026-07-31)
 
