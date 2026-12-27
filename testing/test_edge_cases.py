@@ -4,6 +4,10 @@
 Covers gaps called out in the refreshed plan (Tier 4 / report 11 C-07):
   * Chess960 perft through the lazy-accumulator StateInfo dirty tracking
   * Chess960 castling (king-destination and king-takes-rook UCI notation)
+  * Chess960 legality vs python-chess: exposed-rook castling, discovered
+    attacks, off-e kings, checking castles, and all 960 start positions
+  * UCI_Chess960 persistent protocol mode for bestmove/PV/ponder notation,
+    input acceptance in both spellings, and toggling back to standard
   * Stalemate / checkmate / mate-in-1 terminal scoring
   * qsearch stalemate-leaf scoring (depth-1 stalemate capture must score cp 0)
   * 50-move rule boundary (non-mate position drawn at halfmove 100; mate-in-1 at 99)
@@ -171,6 +175,35 @@ def is_mating_move(fen: str, uci: str) -> bool:
         return False
     board.push(mv)
     return board.is_checkmate()
+
+
+def parse_perft_divide(lines: list[str]) -> tuple[dict[str, int], int | None]:
+    """Parse engine perft_divide output into ({move: count}, total)."""
+    moves: dict[str, int] = {}
+    total: int | None = None
+    for line in lines:
+        m = re.match(r"^([a-h][1-8][a-h][1-8][nbrq]?): (\d+)$", line)
+        if m:
+            moves[m.group(1)] = int(m.group(2))
+            continue
+        m = re.match(r"^Total:\s*(\d+)", line)
+        if m:
+            total = int(m.group(1))
+    return moves, total
+
+
+def py_perft(board: chess.Board, depth: int) -> int:
+    """Independent python-chess perft oracle (respects board.chess960)."""
+    if depth <= 0:
+        return 1
+    if depth == 1:
+        return board.legal_moves.count()
+    nodes = 0
+    for mv in board.legal_moves:
+        board.push(mv)
+        nodes += py_perft(board, depth - 1)
+        board.pop()
+    return nodes
 
 
 @test("Chess960 perft matches reference counts")
@@ -361,6 +394,207 @@ def t_syzygy_malformed():
         finally:
             s.close()
         assert chess.Move.from_uci(bm) in chess.Board(fen).legal_moves, f"bad bestmove {bm}"
+
+
+@test("Chess960 uncovered-rook castling FEN: moves match python-chess, no crash")
+def t_chess960_uncovered_rook_castle():
+    # Regression for the En Croissant crash chain: White Kc1, Rb1, Black Ra1,
+    # right Q. Castling would expose the king to ...Ra1 once Rb1 moves, so
+    # python-chess rejects it. The old generator allowed the castle; a later
+    # king capture left a missing king and set_check_info() indexed square 64.
+    fen = "4k3/8/8/8/8/8/8/rRK5 w Q - 0 1"
+    board = chess.Board(fen, chess960=True)
+    expected_moves = sorted(board.uci(m) for m in board.legal_moves)
+    assert expected_moves == ["b1a1", "c1b2", "c1c2", "c1d1", "c1d2"], expected_moves
+    s = EngineSession()
+    try:
+        s.setoption("UCI_Chess960", "true")
+        s.setoption("Threads", "1")
+        s.isready()
+        moves, total = parse_perft_divide(s.perft(fen, 1))
+        _, total3 = parse_perft_divide(s.perft(fen, 3))
+        s.send(f"position fen {fen}")
+        s.send("go depth 6")
+        go_lines = s.until("bestmove ", timeout=60)
+        s.isready()
+    finally:
+        s.close()
+    assert sorted(moves) == expected_moves, f"perft 1 moves mismatch: {sorted(moves)}"
+    assert total == len(expected_moves) == 5, f"unexpected perft 1 total: {total}"
+    assert total3 == py_perft(board, 3), f"perft 3 mismatch: {total3} vs {py_perft(board, 3)}"
+    bm = last_bestmove(go_lines)
+    assert bm in expected_moves, f"illegal bestmove {bm} from crash-regression FEN"
+
+
+@test("Chess960 all 960 start positions: depth-1 moves match python-chess")
+def t_chess960_all_start_positions():
+    s = EngineSession()
+    try:
+        s.setoption("UCI_Chess960", "true")
+        s.isready()
+        for idx in range(960):
+            board = chess.Board.from_chess960_pos(idx)
+            moves, total = parse_perft_divide(s.perft(board.fen(), 1))
+            expected = {board.uci(m): 1 for m in board.legal_moves}
+            assert moves == expected, (
+                f"Chess960 start {idx} mismatch\n fen={board.fen()}\n"
+                f" only engine={sorted(set(moves) - set(expected))}\n"
+                f" only python-chess={sorted(set(expected) - set(moves))}"
+            )
+            assert total == len(expected), f"Chess960 start {idx} total {total} != {len(expected)}"
+    finally:
+        s.close()
+
+
+@test("Chess960 castling legality/perft vs python-chess: attacks, off-e, checks")
+def t_chess960_castling_legality_perft():
+    # (fen, depth, expected legal castling moves as python-chess UCI text)
+    cases = [
+        # Old generator ignored the discovered attack after rook b1 moves:
+        ("4k3/8/8/8/8/8/8/rR1K4 w B - 0 1", 2, set()),
+        ("4k3/8/8/8/8/8/8/4K1Rr w G - 0 1", 2, set()),
+        # Checking castles with orthodox and off-e-file starts.
+        ("5k2/8/8/8/8/8/8/4K2R w K - 0 1", 3, {"e1h1"}),
+        ("5k2/8/8/8/8/8/8/5KR1 w G - 0 1", 3, {"f1g1"}),
+        ("5k2/8/8/8/8/8/8/6KR w H - 0 1", 3, {"g1h1"}),
+        ("3k4/8/8/8/8/8/8/1RK5 w B - 0 1", 3, {"c1b1"}),
+        ("3k4/8/8/8/8/8/8/R1K5 w A - 0 1", 3, {"c1a1"}),
+        # King already on its C/G destination, rook sliding to the D/F file.
+        ("4k3/8/8/8/8/8/8/1R1K4 w B - 0 1", 3, {"d1b1"}),
+    ]
+    s = EngineSession()
+    try:
+        s.setoption("UCI_Chess960", "true")
+        s.isready()
+        for fen, depth, castle_check in cases:
+            board = chess.Board(fen, chess960=True)
+            expected: dict[str, int] = {}
+            for mv in list(board.legal_moves):
+                u = board.uci(mv)
+                board.push(mv)
+                expected[u] = py_perft(board, depth - 1)
+                board.pop()
+            castles = {board.uci(m) for m in board.legal_moves if board.is_castling(m)}
+            assert castles == castle_check, f"oracle sanity for {fen}: {castles} != {castle_check}"
+            expected_total = sum(expected.values())
+            assert expected_total == py_perft(board, depth)
+            moves, total = parse_perft_divide(s.perft(fen, depth))
+            assert moves == expected, (
+                f"perft divide mismatch for {fen}\n"
+                f" only engine={sorted(set(moves) - set(expected))}\n"
+                f" only python-chess={sorted(set(expected) - set(moves))}\n"
+                f" count diffs={sorted((m, moves[m], expected[m]) for m in set(moves) & set(expected) if moves[m] != expected[m])[:8]}"
+            )
+            assert total == expected_total, f"perft total mismatch for {fen}: {total} != {expected_total}"
+    finally:
+        s.close()
+
+
+@test("UCI_Chess960 notation: bestmove/PV/ponder, input, toggle and persistence")
+def t_uci_chess960_notation():
+    fen = "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1"
+    fen_black = "r3k2r/8/8/8/8/8/8/R3K2R b KQkq - 0 1"
+    # Pawn-blocked back files let both sides castle kingside legally.
+    history_fen = "r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R3K2R w KQkq - 0 1"
+    board = chess.Board(history_fen, chess960=True)
+    for mv in ("e1h1", "e8h8"):
+        board.push(board.parse_uci(mv))
+    expected_castled_fen = board.fen()
+    standard_tokens = ("e1g1", "e1c1", "e8g8", "e8c8")
+    king_takes_rook = ("e1h1", "e1a1", "e8h8", "e8a8")
+
+    def pv_tokens(lines: list[str]) -> list[list[str]]:
+        return [line.split(" pv ", 1)[1].split() for line in lines if " pv " in line]
+
+    s = EngineSession()
+    try:
+        s.setoption("Threads", "1")
+        s.setoption("UCI_Chess960", "true")
+        s.isready()
+        # MultiPV over all root moves at depth 2: any castling text in a PV
+        # must be king-takes-rook, including opponent castling appearing as a
+        # later PV move (the old formatter used the root side for every move).
+        s.setoption("MultiPV", "256")
+        s.isready()
+        s.send(f"position fen {fen}")
+        s.send("go depth 2")
+        lines_true_all = s.until("bestmove ", timeout=30)
+        s.setoption("MultiPV", "1")
+        s.isready()
+        # Forced root castling for both colors, in both input spellings.
+        # Output must be king-takes-rook in true mode regardless of spelling.
+        for base, spells, expected in (
+            (fen, ("e1h1", "e1g1"), "e1h1"),
+            (fen, ("e1a1", "e1c1"), "e1a1"),
+            (fen_black, ("e8h8", "e8g8"), "e8h8"),
+            (fen_black, ("e8a8", "e8c8"), "e8a8"),
+        ):
+            for sm in spells:
+                s.send(f"position fen {base}")
+                s.send(f"go depth 2 searchmoves {sm}")
+                out = s.until("bestmove ", timeout=30)
+                assert last_bestmove(out) == expected, f"mode true {sm}: {out[-1]}"
+                depth2 = [pv for pv in pv_tokens(out) if pv]
+                assert depth2 and depth2[-1][0] == expected, (
+                    f"mode true {sm}: no {expected} root PV: {out[-2:]}"
+                )
+                assert not any(tok in standard_tokens for tok in out[-1].split()), out[-1]
+        # Apply both sides' king-takes-rook castles as move history.
+        s.send(f"position fen {history_fen} moves e1h1 e8h8")
+        dlines = s.d()
+        # ucinewgame keeps the persistent protocol mode.
+        s.send("ucinewgame")
+        s.isready()
+        s.send(f"position fen {fen}")
+        s.send("go depth 2 searchmoves e1g1")
+        lines_newgame = s.until("bestmove ", timeout=30)
+        # Turning the option off restores standard king-destination notation
+        # for both input spellings and all outputs.
+        s.setoption("UCI_Chess960", "false")
+        s.isready()
+        for sm, expected in (
+            ("e1h1", "e1g1"),
+            ("e1g1", "e1g1"),
+            ("e1a1", "e1c1"),
+            ("e1c1", "e1c1"),
+        ):
+            s.send(f"position fen {fen}")
+            s.send(f"go depth 2 searchmoves {sm}")
+            out = s.until("bestmove ", timeout=30)
+            assert last_bestmove(out) == expected, f"mode false {sm}: {out[-1]}"
+            depth2 = [pv for pv in pv_tokens(out) if pv]
+            assert depth2 and depth2[-1][0] == expected, (
+                f"mode false {sm}: no {expected} root PV: {out[-2:]}"
+            )
+            assert not any(tok in king_takes_rook for tok in out[-1].split()), out[-1]
+        # Black castling in standard mode as well.
+        s.send(f"position fen {fen_black}")
+        s.send("go depth 2 searchmoves e8h8")
+        lines_false_black = s.until("bestmove ", timeout=30)
+        s.send(f"position fen {history_fen} moves e1g1 e8g8")
+        dlines_false = s.d()
+    finally:
+        s.close()
+
+    # True mode: no standard castling notation anywhere in all-root Pv lines,
+    # and both white castle PVs must be present (root moves are always listed
+    # under MultiPV, independent of the evaluator backend).
+    pvs_true = pv_tokens(lines_true_all)
+    assert pvs_true, "no PV lines in MultiPV search"
+    for pv in pvs_true:
+        assert not any(tok in standard_tokens for tok in pv), f"standard castle in true PV: {pv}"
+    roots = {pv[0] for pv in pvs_true}
+    assert {"e1h1", "e1a1"} <= roots, f"missing white castle PVs in true mode: {sorted(roots)[:10]}"
+    assert last_bestmove(lines_true_all) not in standard_tokens, lines_true_all[-1]
+    assert last_bestmove(lines_newgame) == "e1h1", lines_newgame[-1]
+    fens = [line[len("FEN: "):] for line in dlines if line.startswith("FEN: ")]
+    assert fens and fens[-1] == expected_castled_fen, f"castled FEN: {fens[-1] if fens else None}"
+
+    assert last_bestmove(lines_false_black) == "e8g8", lines_false_black[-1]
+    fens_false = [line[len("FEN: "):] for line in dlines_false if line.startswith("FEN: ")]
+    assert fens_false and fens_false[-1] == expected_castled_fen, (
+        f"standard-notation castled FEN: {fens_false[-1] if fens_false else None}"
+    )
 
 
 SYZYGY = DEFAULT_SYZYGY

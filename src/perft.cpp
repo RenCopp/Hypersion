@@ -27,24 +27,6 @@ std::uint64_t perft(Position& pos, int depth) {
     return nodes;
 }
 
-namespace {
-std::string move_to_uci(Move m) {
-    if (m == Move::none()) return "(none)";
-    if (m == Move::null()) return "0000";
-    Square from = m.from_sq(), to = m.to_sq();
-    std::string s;
-    s += char('a' + file_of(from));
-    s += char('1' + rank_of(from));
-    s += char('a' + file_of(to));
-    s += char('1' + rank_of(to));
-    if (m.type_of() == MT_PROMOTION) {
-        constexpr char promoChar[] = " pnbrqk";
-        s += promoChar[m.promotion_type()];
-    }
-    return s;
-}
-}  // namespace
-
 void perft_divide(Position& pos, int depth) {
     if (depth <= 0) {
         std::cout << "\nTotal: 1 moves\n";
@@ -58,7 +40,7 @@ void perft_divide(Position& pos, int depth) {
         std::uint64_t cnt = depth > 1 ? perft(pos, depth - 1) : 1;
         pos.undo_move(m);
         total += cnt;
-        std::cout << move_to_uci(m) << ": " << cnt << '\n';
+        std::cout << move_to_uci(m, pos) << ": " << cnt << '\n';
     }
     std::cout << "\nTotal: " << total << " moves\n";
 }

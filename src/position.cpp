@@ -257,8 +257,14 @@ Position& Position::set(const std::string& fenStr, StateInfo* si) {
     // copyable type — StateInfo carries the NNUE accumulator, and Position
     // has bitboard arrays that the compiler classifies as non-trivial. Both
     // are still POD-layout, so byte-zeroing is safe.
+    // UCI_Chess960 is a protocol/session mode, not board state: preserve it
+    // across the full-object reset. It does not affect move generation
+    // (Chess960 castling is always supported); it selects king-takes-rook
+    // notation for UCI output.
+    const bool savedChess960Mode = chess960Mode;
     std::memset(static_cast<void*>(this), 0, sizeof(Position));
     std::memset(static_cast<void*>(si),   0, sizeof(StateInfo));
+    chess960Mode = savedChess960Mode;
     // Fresh FEN root: barrier stops lazy accumulator updates from crossing
     // into a linked pre-existing history chain (Worker::prepare restores
     // `previous` after set()).
@@ -454,6 +460,19 @@ Bitboard Position::slider_blockers(Bitboard sliders, Square s, Bitboard& pinners
 // of search can read them without recomputing.
 // ---------------------------------------------------------------------------
 void Position::set_check_info() {
+    // A valid position has exactly one king per side (enforced for GUI FENs
+    // by UCI's validator). Guard the derived attack tables anyway so a
+    // corrupted/missing-king state can never index square 64 into magic
+    // attack tables and crash.
+    Bitboard wk = pieces(WHITE, KING), bk = pieces(BLACK, KING);
+    if (!wk || !bk) {
+        st->blockersForKing[WHITE] = st->blockersForKing[BLACK] = 0;
+        st->pinners[WHITE]         = st->pinners[BLACK]         = 0;
+        for (PieceType pt : { PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING })
+            st->checkSquares[pt] = 0;
+        return;
+    }
+
     st->blockersForKing[WHITE] = slider_blockers(pieces(BLACK), square<KING>(WHITE), st->pinners[BLACK]);
     st->blockersForKing[BLACK] = slider_blockers(pieces(WHITE), square<KING>(BLACK), st->pinners[WHITE]);
 
@@ -470,6 +489,7 @@ void Position::set_check_info() {
 // attackers_to — bitboard of all pieces attacking square `s`.
 // ---------------------------------------------------------------------------
 Bitboard Position::attackers_to(Square s, Bitboard occupied) const {
+    if (int(s) < 0 || int(s) >= SQUARE_NB) return 0;
     return  (pawn_attacks_bb(BLACK, s) & pieces(WHITE, PAWN))
           | (pawn_attacks_bb(WHITE, s) & pieces(BLACK, PAWN))
           | (PseudoAttacks[KNIGHT][s] & pieces(KNIGHT))
@@ -808,6 +828,13 @@ bool Position::legal(Move m) const {
     Color  us   = sideToMove;
     Square from = m.from_sq();
     Square to   = m.to_sq();
+
+    // Defense in depth: in a valid position the enemy king is never a legal
+    // target. Reject king captures even if an earlier illegal move/state put
+    // one on an attacked square; otherwise a following do_move() would leave
+    // a side with no king and corrupt the check tables.
+    if (m.type_of() != MT_CASTLING && type_of(board[to]) == KING) return false;
+
     Square ksq  = square<KING>(us);
 
     // En-passant: brute-force re-test for discovered check on king after removal of both pawns.
@@ -904,6 +931,34 @@ bool Position::gives_check(Move m) const {
     Square to   = m.to_sq();
     Piece  pc   = piece_on(from);
     Square ksq  = square<KING>(~sideToMove);
+    if (int(ksq) < 0 || int(ksq) >= SQUARE_NB) return false;
+
+    // Castling moves both pieces (Chess960 rook may start on any file and
+    // the king may already stand on G/C). Evaluate the attack on the enemy
+    // king using the castling move's true final occupancy. The old `to >
+    // from` side test misclassified kings already on G/C and missed/did
+    // not check discovered checks from the moved king/rook.
+    if (m.type_of() == MT_CASTLING) {
+        const bool kingSide = file_of(to) == FILE_G;
+        const CastlingRights cr = (sideToMove == WHITE)
+            ? (kingSide ? WHITE_OO : WHITE_OOO)
+            : (kingSide ? BLACK_OO : BLACK_OOO);
+        const Square rfrom = castlingRookSquare[cr];
+        const Square kto   = home_rank_square(sideToMove, kingSide ? FILE_G : FILE_C);
+        const Square rto   = home_rank_square(sideToMove, kingSide ? FILE_F : FILE_D);
+
+        Bitboard occ = pieces() ^ square_bb(from) ^ square_bb(rfrom);
+        occ |= square_bb(kto) | square_bb(rto);
+        Bitboard ownRQ = (pieces(sideToMove, QUEEN, ROOK) ^ square_bb(rfrom))
+                       | square_bb(rto);
+        Bitboard attackers =
+              (pawn_attacks_bb(~sideToMove, ksq) & pieces(sideToMove, PAWN))
+            | (PseudoAttacks[KNIGHT][ksq] & pieces(sideToMove, KNIGHT))
+            | (attacks_bb<ROOK>  (ksq, occ) & ownRQ)
+            | (attacks_bb<BISHOP>(ksq, occ) & pieces(sideToMove, QUEEN, BISHOP))
+            | (PseudoAttacks[KING][ksq] & square_bb(kto));
+        return attackers != 0;
+    }
 
     // Direct check.
     if (st->checkSquares[type_of(pc)] & square_bb(to)) return true;
@@ -923,11 +978,7 @@ bool Position::gives_check(Move m) const {
         return  (attacks_bb<ROOK>  (ksq, b) & pieces(sideToMove, QUEEN, ROOK))
              || (attacks_bb<BISHOP>(ksq, b) & pieces(sideToMove, QUEEN, BISHOP));
     }
-    // Castling — rook-after-castle can give check.
-    Square kto = (to > from) ? home_rank_square(sideToMove, FILE_G) : home_rank_square(sideToMove, FILE_C);
-    Square rto = (to > from) ? home_rank_square(sideToMove, FILE_F) : home_rank_square(sideToMove, FILE_D);
-    return (PseudoAttacks[ROOK][rto] & square_bb(ksq))
-        && (attacks_bb<ROOK>(rto, (pieces() ^ square_bb(from) ^ square_bb(to)) | square_bb(kto) | square_bb(rto)) & square_bb(ksq));
+    return false;
 }
 
 // SEE — placeholder until M3. Returns true so all captures look "good"
@@ -1162,6 +1213,39 @@ bool Position::pos_is_ok() const {
     if (popcount(pieces(WHITE, KING)) != 1 || popcount(pieces(BLACK, KING)) != 1) return false;
     if (attackers_to(square<KING>(~sideToMove)) & pieces(sideToMove)) return false;
     return true;
+}
+
+// ---------------------------------------------------------------------------
+// UCI move text
+// ---------------------------------------------------------------------------
+std::string move_to_uci(Move m, const Position& pos) {
+    if (m == Move::none()) return "(none)";
+    if (m == Move::null()) return "0000";
+
+    Square from = m.from_sq(), to = m.to_sq();
+    // UCI_Chess960 output uses king-takes-rook castling notation, even from
+    // an orthodox-looking layout. Without the option, keep standard king-to-
+    // G/C notation; do not infer the protocol encoding from the board shape.
+    if (m.type_of() == MT_CASTLING && pos.chess960_mode()) {
+        const bool kingSide = file_of(to) == FILE_G;
+        const Color us = pos.side_to_move();
+        const CastlingRights cr = (us == WHITE)
+            ? (kingSide ? WHITE_OO : WHITE_OOO)
+            : (kingSide ? BLACK_OO : BLACK_OOO);
+        if (pos.can_castle(cr))
+            to = pos.castling_rook_square(cr);
+    }
+
+    std::string s;
+    s += char('a' + file_of(from));
+    s += char('1' + rank_of(from));
+    s += char('a' + file_of(to));
+    s += char('1' + rank_of(to));
+    if (m.type_of() == MT_PROMOTION) {
+        constexpr char promoChar[] = " pnbrqk";
+        s += promoChar[m.promotion_type()];
+    }
+    return s;
 }
 
 std::ostream& operator<<(std::ostream& os, const Position& pos) { return os << pos.pretty(); }

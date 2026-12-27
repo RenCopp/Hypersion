@@ -51,6 +51,10 @@ int       statePly = 0;
 struct {
     int  hashMB       = 64;          // bumped from 16 — helps slow TC, neutral at fast
     int  threads      = 2;            // validated lifecycle, scaling, and paired-match default
+    // UCI_Chess960 selects king-takes-rook UCI castling notation. It is a
+    // protocol/session flag, copied into Position/Search workers; move
+    // generation itself always handles Chess960 castling.
+    bool chess960     = false;
     int  multiPV      = 1;
     int  moveOverhead = 30;          // safe for cutechess; lichess users should set 100-300
     int  skillLevel   = 20;          // 0 = weakest, 20 = full strength
@@ -153,7 +157,11 @@ void stop_and_wait_search() {
     Search::Threads.wait_all();
 }
 
-void reset_position() { statePly = 0; pos.set(StartFEN, &states[statePly++]); }
+void reset_position() {
+    statePly = 0;
+    pos.set(StartFEN, &states[statePly++]);
+    pos.set_chess960_mode(Options.chess960);
+}
 
 // Counts own-search moves per game (not book hits). Reset to 0 in
 // cmd_ucinewgame. Incremented just before Search::Threads.start() runs.
@@ -317,9 +325,9 @@ void cmd_uci() {
               << "option name SyzygyProbeDepth type spin default 1 min 1 max 100\n"
               << "option name Syzygy50MoveRule type check default true\n"
               << "option name SyzygyProbeLimit type spin default 7 min 0 max 7\n"
-              // Chess960 declared for GUI compatibility — Hypersion plays
-              // standard chess only, so we accept the option but castling
-              // logic stays orthodox.
+              // UCI_Chess960 selects king-takes-rook castling notation for
+              // input and output. Castling move generation accepts both
+              // Chess960 and orthodox FEN/king-rook configurations.
               << "option name UCI_Chess960 type check default false\n"
               << "option name Skill Level type spin default 20 min 0 max 20\n"
               << "option name UCI_LimitStrength type check default false\n"
@@ -400,6 +408,7 @@ void cmd_position(std::istringstream& is) {
 
     statePly = 0;
     pos.set(fen, &states[statePly++]);
+    pos.set_chess960_mode(Options.chess960);
 
     if (token == "moves") {
         while (is >> token) {
@@ -493,16 +502,7 @@ void cmd_go(std::istringstream& is) {
         Move bm = Book::probe(pos, Options.bookBest);
         if (bm != Move::none()) {
             // Book hit: don't increment own-search counter (we didn't search).
-            Square from = bm.from_sq(), to = bm.to_sq();
-            std::string s;
-            s += char('a' + file_of(from));
-            s += char('1' + rank_of(from));
-            s += char('a' + file_of(to));
-            s += char('1' + rank_of(to));
-            if (bm.type_of() == MT_PROMOTION) {
-                constexpr char promoChar[] = " pnbrqk";
-                s += promoChar[bm.promotion_type()];
-            }
+            const std::string s = move_to_uci(bm, pos);
             std::cout << "info string book move " << s << '\n'
                       << "bestmove " << s << std::endl;
             return;
@@ -614,16 +614,11 @@ void cmd_setopt(std::istringstream& is) {
             Syzygy::set_probe_limit(int(std::clamp<std::int64_t>(parsed, 0, 7)));
     }
     else if (eq("UCI_Chess960")) {
-        // 2026-05-17 audit uci [25]: Chess960 is now genuinely supported.
-        // Hypersion's FEN parser already accepts X-FEN/Shredder castling
-        // notation, position.cpp's do_move/undo_move handle arbitrary
-        // rook squares, movegen generates castles from any king/rook
-        // starting square, and parse_uci_move + move_uci handle the
-        // king-takes-rook input/output notation. The chess960 mode is
-        // detected from the position (no internal flag needed) — this
-        // UCI option is informational only; GUIs use it to know we'll
-        // accept Chess960 FENs.
-        (void)value;
+        // Persistent protocol mode (not a per-FEN board heuristic). When
+        // true, castling is parsed/output as king-takes-rook (e1h1) even
+        // from orthodox layouts, as required by the UCI Chess960 spec.
+        parse_bool(Options.chess960);
+        pos.set_chess960_mode(Options.chess960);
     }
     else if (eq("Skill Level"))    { parse_int(Options.skillLevel);
                                      Options.skillLevel = std::clamp(Options.skillLevel, 0, 20); }

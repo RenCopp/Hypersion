@@ -18,12 +18,14 @@ transposition table, aspiration windows, late-move reductions, singular
 extensions, ProbCut, futility/razoring/SEE pruning, and lazy-SMP
 infrastructure.
 
-> **Project status (v4.0 release):** the sole NNUE backend is Stockfish 19
+> **Project status (v4.0.1 release):** the sole NNUE backend is Stockfish 19
 > SFNNv16 with the official `nn-1a298aa575a0.nnue` network, verified exact
 > against the Stockfish 19 oracle. The legacy SFNNv10 evaluator was removed
 > from the active build to avoid a second conflicting accumulator layout.
-> Version 4.0 adds the C-02 stalemate correctness guards (qsearch stalemate
-> leaf scoring and quiet SEE last-piece guard), clearer missing-network
+> Version 4.0.1 fixes Chess960 castling legality and the `UCI_Chess960`
+> protocol mode (exposed-rook/discovered-attack legality, king-takes-rook
+> notation in bestmove/PV/ponder output, and a crash on an illegal castling
+> line), on top of the 4.0 C-02 stalemate correctness guards, missing-network
 > diagnostics, and expanded edge-case/SFNNv16 regression tests. Broad
 > search/move-ordering experimentation remains paused; near-term work focuses
 > on correctness, portability, reproducibility, and measured NNUE performance.
@@ -57,6 +59,33 @@ infrastructure.
 - **Opening book**: optional Polyglot `.bin` book.
 
 ## Strength
+
+### Version 4.0.1 validation status
+
+Version 4.0.1 is a Chess960 correctness and stability release on the same
+sole-SFNNv16 evaluator as 4.0; the evaluator and network are unchanged. Root
+cause of the En Croissant crash: on a Chess960 position with an exposed
+castling rook (`4k3/8/8/8/8/8/8/rRK5 w Q - 0 1`), the engine generated an
+illegal castling move, and a later king capture could leave a side with no
+king and crash `set_check_info()`. Fixes: Chess960 castling legality uses a
+two-phase occupancy test (king path, then final king+rook squares) matching
+python-chess for discovered attacks and off-e-file king/rook setups;
+`UCI_Chess960` is stored as a persistent protocol mode and emits
+king-takes-rook castling notation in bestmove, PV, ponder, Syzygy diagnostic,
+perft divide, and book output while accepting both castling spellings as
+input; `legal()` rejects king captures; `set_check_info()` guards missing
+kings; `gives_check()` evaluates Chess960 castling with true final occupancy.
+
+Regression coverage in `testing/test_edge_cases.py` (13 checks) adds the
+crash FEN, all 960 Chess960 start positions depth-1 move equality with
+python-chess, castling legality/perft edge cases vs python-chess (discovered
+attacks, off-e kings, checking castles), and `UCI_Chess960` output/input/
+toggle/persistence. Deterministic `Threads=1 bench 13` remains **1,745,916
+nodes**. Validation gates passed on the rebuilt AVX2 binary and a clang
+ASAN+UBSAN build: edge cases 13/13, smoke 12/12, SFNNv16 load/rejection,
+UCI fuzz 1000 cases, UCI lifecycle, SFNNv16 fuzz, and 5000-search SMP soak.
+An 8-game Cute Chess `fischerandom` smoke match vs Reckless (5+0.05) completed
+with zero crashes, disconnects, or illegal moves. No Elo gain is claimed.
 
 ### Version 4.0 validation status
 
@@ -203,7 +232,7 @@ ChessBase, Scid, Fritz, …) will drive it.
 | `OwnBook` | true | check | use the opening book |
 | `BookBestMove` | false | check | always pick highest-weight book move |
 | `Ponder` | false | check | advertise pondering support to the GUI |
-| `UCI_Chess960` | false | check | Chess960 castling and notation |
+| `UCI_Chess960` | false | check | explicit Chess960 protocol mode: king-takes-rook castling notation for UCI output/input; castling legality always supports Chess960 FENs |
 | `Skill Level` | 20 | 0–20 | weaker play at low values |
 | `UCI_LimitStrength` | false | check | enable Elo limiting |
 | `UCI_Elo` | 1500 | 500–3300 | target rating when limit-strength is on |
@@ -241,7 +270,7 @@ Offset curve (bot plays N ELO below opponent rating):
 
 ## Contributing
 
-Hypersion v4.0 currently prioritizes correctness, portability,
+Hypersion v4.0.1 currently prioritizes correctness, portability,
 reproducible releases, and low-cost measured improvements. Large NNUE training
 and telemetry campaigns are deferred because they require substantially more
 compute; they are not prerequisites for contributing useful work.

@@ -3,8 +3,10 @@
 // of StateInfo nodes. Move generation, search and evaluation all read from the
 // Position; only do_move / undo_move and FEN parsing mutate it.
 //
-// Standard rules only for now (no Chess960 / FRC). Rook squares are still
-// tracked per side+side-of-king so the same code can be extended later.
+// Supports orthodox chess and Chess960 (arbitrary king/rook castling setup,
+// X-FEN castling rights, king-takes-rook UCI notation). Rook squares are
+// tracked per castling right rather than assumed to be on corner files.
+//
 
 #ifndef HYPERSION_POSITION_H
 #define HYPERSION_POSITION_H
@@ -208,20 +210,28 @@ public:
     // In standard chess this is FILE_H (for OO) or FILE_A (for OOO) on the
     // home rank; in Chess960 it can be any file on the home rank.
     Square   castling_rook_square(CastlingRights cr) const { return castlingRookSquare[cr]; }
-    // 2026-05-17 audit uci [25] Chess960: detect whether any castling rook
-    // sits on a non-standard file. Caller (fen() output, UCI move emit)
-    // uses this to decide between standard `KQkq` and Shredder/X-FEN file
-    // notation, and between king-to-G/C destination vs king-takes-rook.
+    // True when the current castling rights cannot be described by the
+    // orthodox king-e/file-rook setup (Chess960 / X-FEN): a castling rook is
+    // off its corner file or a king with castling rights is off the e-file.
     bool     is_chess960() const {
         for (CastlingRights cr : { WHITE_OO, WHITE_OOO, BLACK_OO, BLACK_OOO })
             if (st->castlingRights & cr) {
-                Square rs = castlingRookSquare[cr];
-                bool kingSide = (cr == WHITE_OO || cr == BLACK_OO);
+                const Color  c        = (cr == WHITE_OO || cr == WHITE_OOO) ? WHITE : BLACK;
+                const Square rs       = castlingRookSquare[cr];
+                const Square ksq      = square<KING>(c);
+                const bool   kingSide = (cr == WHITE_OO || cr == BLACK_OO);
+                if (file_of(ksq) != FILE_E) return true;
                 if (kingSide  && file_of(rs) != FILE_H) return true;
                 if (!kingSide && file_of(rs) != FILE_A) return true;
             }
         return false;
     }
+    // Explicit UCI_Chess960 protocol mode (set by uci.cpp and copied into
+    // search workers). Unlike is_chess960(), this does not depend on the
+    // board: it requires king-takes-rook castling notation even from a
+    // standard-looking setup and survives positions with no castling rights.
+    bool     chess960_mode() const { return chess960Mode; }
+    void     set_chess960_mode(bool enabled) { chess960Mode = enabled; }
     StateInfo* state()                      const { return st; }   // for NNUE incremental updates
     Bitboard checkers()                     const { return st->checkersBB; }
     Bitboard blockers_for_king(Color c)     const { return st->blockersForKing[c]; }
@@ -309,7 +319,14 @@ private:
     Color     sideToMove = WHITE;
     int       gamePly    = 0;
     StateInfo* st        = nullptr;
+    bool      chess960Mode = false;   // explicit UCI_Chess960 protocol mode
 };
+
+// Render a move as UCI text. Castling uses orthodox king-to-G/C notation
+// (e1g1) by default, and king-takes-rook notation (e1h1) when the explicit
+// UCI_Chess960 mode is active on `pos`. `pos` must be the position in which
+// the move is to be played.
+std::string move_to_uci(Move m, const Position& pos);
 
 std::ostream& operator<<(std::ostream& os, const Position& pos);
 

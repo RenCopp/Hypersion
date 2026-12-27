@@ -222,54 +222,6 @@ std::string score_to_uci(Value v) {
     return ss.str();
 }
 
-std::string move_uci(Move m) {
-    if (m == Move::none()) return "(none)";
-    if (m == Move::null()) return "0000";
-    Square from = m.from_sq(), to = m.to_sq();
-    std::string s;
-    s += char('a' + file_of(from));
-    s += char('1' + rank_of(from));
-    s += char('a' + file_of(to));
-    s += char('1' + rank_of(to));
-    if (m.type_of() == MT_PROMOTION) {
-        constexpr char promoChar[] = " pnbrqk";
-        s += promoChar[m.promotion_type()];
-    }
-    return s;
-}
-
-// 2026-05-17 audit uci [25] Chess960: emit king-takes-rook castling
-// notation when the position is in Chess960 mode. Standard chess
-// positions still get "e1g1" / "e8g8" etc.; Chess960 positions emit
-// "e1h1" (or whatever file the rook sits on) so Chess960-aware GUIs
-// parse it unambiguously.
-std::string move_uci(Move m, const Position& pos) {
-    if (m == Move::none()) return "(none)";
-    if (m == Move::null()) return "0000";
-    Square from = m.from_sq(), to = m.to_sq();
-    if (m.type_of() == MT_CASTLING && pos.is_chess960()) {
-        bool kingSide = file_of(to) == FILE_G;
-        Color us = pos.side_to_move();
-        // The MT_CASTLING move stored king-to-G/C as `to`; for Chess960
-        // output we override `to` with the rook's actual square.
-        // Note: this is BEFORE do_move (move not yet played), so
-        // castlingRookSquare still has the rook's pre-move file.
-        CastlingRights cr = (us == WHITE) ? (kingSide ? WHITE_OO : WHITE_OOO)
-                                          : (kingSide ? BLACK_OO : BLACK_OOO);
-        to = pos.castling_rook_square(cr);
-    }
-    std::string s;
-    s += char('a' + file_of(from));
-    s += char('1' + rank_of(from));
-    s += char('a' + file_of(to));
-    s += char('1' + rank_of(to));
-    if (m.type_of() == MT_PROMOTION) {
-        constexpr char promoChar[] = " pnbrqk";
-        s += promoChar[m.promotion_type()];
-    }
-    return s;
-}
-
 void update_pv(PVLine& parent, Move m, const PVLine& child) {
     parent.moves[0] = m;
     int n = std::min(child.length, PV_BUFFER - 1);
@@ -277,6 +229,79 @@ void update_pv(PVLine& parent, Move m, const PVLine& child) {
         parent.moves[i + 1] = child.moves[i];
     parent.length = n + 1;
 }
+
+// Format a packed move sequence as UCI text, carrying the castling-rights
+// state forward between moves. Castling moves only store the king's G/C
+// destination; under UCI_Chess960 the rook's origin square is needed, and it
+// must be looked up in the position before that particular move. Used for
+// root PVs and the bestmove/ponder pair so later castling moves in a line
+// are not decoded from the wrong position or side.
+class UCIFormatter {
+public:
+    explicit UCIFormatter(const Position& root)
+        : chess960(root.chess960_mode()), side(root.side_to_move()) {
+        for (CastlingRights cr : { WHITE_OO, WHITE_OOO, BLACK_OO, BLACK_OOO }) {
+            if (!root.can_castle(cr)) continue;
+            const Color c = (cr == WHITE_OO || cr == WHITE_OOO) ? WHITE : BLACK;
+            activeRights |= unsigned(cr);
+            kingSq[c]     = root.square<KING>(c);
+            rookSq[cr]    = root.castling_rook_square(cr);
+        }
+    }
+
+    std::string format(Move m) {
+        if (m == Move::none()) return "(none)";
+        if (m == Move::null()) {
+            side = ~side;
+            return "0000";
+        }
+
+        const bool castle = m.type_of() == MT_CASTLING;
+        const bool kingSide = file_of(m.to_sq()) == FILE_G;
+        const CastlingRights cr = (side == WHITE)
+            ? (kingSide ? WHITE_OO : WHITE_OOO)
+            : (kingSide ? BLACK_OO : BLACK_OOO);
+        Square from = m.from_sq(), to = m.to_sq();
+        if (castle && chess960 && (activeRights & unsigned(cr)))
+            to = rookSq[cr];
+
+        std::string s;
+        s += char('a' + file_of(from));
+        s += char('1' + rank_of(from));
+        s += char('a' + file_of(to));
+        s += char('1' + rank_of(to));
+        if (m.type_of() == MT_PROMOTION) {
+            constexpr char promoChar[] = " pnbrqk";
+            s += promoChar[m.promotion_type()];
+        }
+
+        if (castle) {
+            activeRights &= ~unsigned(side == WHITE ? WHITE_CASTLING : BLACK_CASTLING);
+        } else {
+            // A king move gives up that side's castling rights. Any move
+            // from or onto a castling rook's original square removes that
+            // rook's right: the rook moved, or the mover captured it.
+            const unsigned ownRights =
+                unsigned(side == WHITE ? WHITE_CASTLING : BLACK_CASTLING);
+            if (m.from_sq() == kingSq[side])
+                activeRights &= ~ownRights;
+            for (CastlingRights c2 : { WHITE_OO, WHITE_OOO, BLACK_OO, BLACK_OOO }) {
+                if ((activeRights & unsigned(c2))
+                    && (m.from_sq() == rookSq[c2] || m.to_sq() == rookSq[c2]))
+                    activeRights &= ~unsigned(c2);
+            }
+        }
+        side = ~side;
+        return s;
+    }
+
+private:
+    bool     chess960 = false;
+    Color    side     = WHITE;
+    unsigned activeRights = 0;
+    Square   kingSq[COLOR_NB] = {};
+    Square   rookSq[CASTLING_RIGHT_NB] = {};
+};
 
 // Margins for various pruning heuristics.
 // Phase 9: NNUE eval is in raw SF cp magnitude (avg |v| ~ 636) without the
@@ -955,6 +980,7 @@ void Worker::prepare(const Position& srcPos, const SearchLimits& lim, ThreadPool
 
         // Now set up the current root state from FEN.
         rootPos.set(srcPos.fen(), &rootStates[rootStatePly]);
+        rootPos.set_chess960_mode(srcPos.chess960_mode());
 
         // Re-link the chain. Position::set() resets previous to nullptr; we
         // restore it to point at the most-recent history we just copied.
@@ -1204,7 +1230,7 @@ void Worker::iterative_deepen(Position& pos) {
                 }
             }
             std::stable_sort(rootMoves.begin(), rootMoves.end());
-            std::cout << "info string syzygy: " << move_uci(bestMv)
+            std::cout << "info string syzygy: " << move_to_uci(bestMv, pos)
                       << " (rank=" << bestRank
                       << ", rule50=" << pos.rule50_count() << ")"
                       << std::endl;
@@ -1925,11 +1951,12 @@ done:
         for (const auto& rm : rootMoves) {
             if (rm.pv0 == bestMove && rm.pv.length >= 2) { ponderMove = rm.pv.moves[1]; break; }
         }
-        // 2026-05-17 audit uci [25]: Chess960-aware UCI output. For
-        // standard positions move_uci(m, pos) collapses to move_uci(m);
-        // for Chess960 it emits king-takes-rook castling notation.
-        std::cout << "bestmove " << move_uci(bestMove, rootPos);
-        if (ponderMove != Move::none()) std::cout << " ponder " << move_uci(ponderMove, rootPos);
+        // UCI output: format bestmove and ponder sequentially so a Chess960
+        // castling notation uses the correct side/rights; the ponder move
+        // belongs to the position after bestMove, not to the root position.
+        UCIFormatter fmt(rootPos);
+        std::cout << "bestmove " << fmt.format(bestMove);
+        if (ponderMove != Move::none()) std::cout << " ponder " << fmt.format(ponderMove);
         std::cout << std::endl;
     }
 }
@@ -3533,7 +3560,8 @@ void Worker::print_info(int depth, int selDepthVal, Value score,
               << " hashfull " << TT.hashfull()
               << " time "  << ms
               << " pv";
-    for (int i = 0; i < pv.length; ++i) std::cout << ' ' << move_uci(pv.moves[i]);
+    UCIFormatter fmt(rootPos);
+    for (int i = 0; i < pv.length; ++i) std::cout << ' ' << fmt.format(pv.moves[i]);
     std::cout << std::endl;
 }
 

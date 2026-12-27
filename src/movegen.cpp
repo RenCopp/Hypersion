@@ -152,14 +152,44 @@ ExtMove* generate_king_moves(const Position& pos, ExtMove* moveList) {
             }
             if (blockedByPiece) continue;
 
-            // Squares king passes through (inclusive of start and end) must
-            // not be attacked by the opponent.
-            bool kpAttacked = false;
-            Square kLo = std::min(ksq, kto), kHi = std::max(ksq, kto);
-            for (Square s = kLo; s <= kHi; ++s) {
-                if (pos.attackers_to(s) & pos.pieces(~Us)) { kpAttacked = true; break; }
+            // The king may not start in, pass through, or finish on a square
+            // attacked by the opponent. Mirror the simultaneous king+rook
+            // move precisely (python-chess / Chess960 rules):
+            //  * King start + intermediate path: remove only the king from
+            //    occupancy, so a slider x-raying through the king is seen
+            //    while the castling rook still sits on its origin square.
+            //  * Final square: both pieces have arrived, so remove the king
+            //    and castling rook origins and add the final king/rook squares.
+            // Using the pre-move occupancy for the whole path missed
+            // discovered attacks (e.g. ...Ra1 vs Kc1/Rb1 queenside castling)
+            // and could misjudge Chess960 castles where a rook blocks a ray.
+            Bitboard occ       = pos.pieces();
+            Bitboard enemy     = pos.pieces(~Us);
+            Bitboard occNoKing = occ ^ square_bb(ksq);
+            bool attacked = false;
+
+            // Start + intermediate squares (exclusive of kto; in Chess960
+            // the king can already stand on its G/C destination).
+            if (ksq != kto) {
+                const int step = (kto > ksq) ? 1 : -1;
+                for (Square s = ksq; s != kto; s += step) {
+                    if (pos.attackers_to(s, occNoKing) & enemy) {
+                        attacked = true;
+                        break;
+                    }
+                }
+            } else if (pos.attackers_to(ksq, occNoKing) & enemy) {
+                attacked = true;
             }
-            if (kpAttacked) continue;
+
+            // Destination square with both king and rook on their final squares.
+            if (!attacked) {
+                Bitboard finalOcc = occ ^ square_bb(ksq) ^ square_bb(rfrom);
+                finalOcc |= square_bb(kto) | square_bb(rto);
+                if (pos.attackers_to(kto, finalOcc) & enemy)
+                    attacked = true;
+            }
+            if (attacked) continue;
 
             *moveList++ = Move::make(ksq, kto, MT_CASTLING);
         }

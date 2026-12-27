@@ -1,5 +1,77 @@
 # Hypersion CHANGELOG
 
+## 4.0.1 — Chess960 castling legality, UCI_Chess960 protocol mode, and crash fixes (2026-12-27)
+
+### Correctness and stability
+
+- **Chess960 castling legality (`src/movegen.cpp`)**: castling now mirrors the
+  python-chess two-phase occupancy test instead of scanning attacked squares
+  with the pre-move occupancy. The king path is tested with only the king
+  removed (the castling rook stays on its origin), and the destination (G/C)
+  is tested with both king and rook origins removed and the final king/rook
+  squares added. This rejects castling that exposes the king to a discovered
+  attack through the rook (e.g. `4k3/8/8/8/8/8/8/rRK5 w Q - 0 1`, where the
+  old generator allowed queenside castling and a later king capture left a
+  side without a king, crashing `set_check_info()` with `square<KING> == 64`).
+  It also handles Chess960 setups where the king already stands on G/C or
+  the rook starts on the king's destination square.
+- **`UCI_Chess960` is a persistent protocol mode (`src/uci.cpp`,
+  `src/position.h`, `src/position.cpp`, `src/search.cpp`)**: the option value
+  is stored in `Options.chess960`, mirrored into `Position::chess960Mode`
+  (preserved across `Position::set()` resets), applied by `reset_position`
+  and `position`, and copied to search workers. When true, castling is always
+  emitted as king-takes-rook (`e1h1`) even from orthodox-looking layouts and
+  regardless of board shape; when false, standard king-destination notation
+  (`e1g1`) is used. Input accepts both spellings in either mode.
+- **UCI move formatting (`src/position.cpp`, `src/search.cpp`,
+  `src/perft.cpp`)**: centralized `move_to_uci(Move, const Position&)`; new
+  `UCIFormatter` decodes PV, bestmove, and ponder moves sequentially with
+  side-to-move and CastlingRights tracking so castling moves later in a line
+  or in the ponder move resolve the correct rook square. Perft divide
+  (`perft.cpp`), book moves (`uci.cpp`), and the Syzygy rank diagnostic use
+  the position-aware formatter.
+- **Defensive legality/check guards (`src/position.cpp`)**:
+  `Position::set_check_info()` zeroes derived tables and returns safely if
+  either king is missing; `attackers_to()` rejects out-of-range squares;
+  `legal()` rejects non-castling moves that capture an enemy king;
+  `gives_check()` evaluates castling with the true final occupancy and works
+  for Chess960 king/rook placements. `Position::is_chess960()` now also
+  detects a castling king off the e-file for X-FEN/Shredder FEN output.
+- **Unchanged evaluator**: Stockfish 19 SFNNv16 (`nn-1a298aa575a0.nnue`) remains
+  the sole NNUE backend; no network or evaluator code changed. Deterministic
+  `Threads=1 bench 13` remains `1,745,916` nodes (`testing/BENCH_SIGNATURE`
+  unchanged).
+- **Version metadata**: `Makefile` and `src/misc.h` now report `4.0.1`.
+
+### Tests and validation
+
+- `testing/test_edge_cases.py` (now 13 checks) adds:
+  - uncovered-rook crash FEN `4k3/8/8/8/8/8/8/rRK5 w Q - 0 1`: perft 1/3
+    divide matches python-chess, no castling generated, search returns a
+    legal bestmove and stays responsive;
+  - all 960 Chess960 start positions: depth-1 move sets match python-chess;
+  - Chess960 castling legality/perft edge set vs python-chess (discovered
+    attacks through rook b1/g1, checking castles, off-e kings, king already
+    on C/G);
+  - `UCI_Chess960` notation test: bestmove/PV/ponder king-takes-rook output,
+    input acceptance for both `e1h1` and `e1g1`, persistence across
+    `ucinewgame`/`position`, and switch back to `e1g1` when false.
+- Validation gates on the rebuilt AVX2 binary: edge cases 13/13, smoke 12/12
+  (including `bench 13` = 1,745,916 at `Threads=1`), SFNNv16 suite,
+  UCI fuzz 1000 malformed cases, UCI lifecycle 8/8 with NNUE, SFNNv16 fuzz
+  176 fixtures, fixed-thread SMP soak 5000 searches across Threads
+  1/2/4/8/16 with NNUE.
+- Clang 21 ASAN+UBSAN build (`make debug`): edge cases 13/13, SFNNv16 suite,
+  UCI fuzz 400 cases, UCI lifecycle 8 cycles, no sanitizer findings.
+- Cute Chess `-variant fischerandom` smoke match vs Reckless (8 games,
+  5+0.05, `Threads=1`, `OwnBook=false`): all games completed with zero
+  crashes, disconnects, or illegal moves; all moves replay legally under
+  python-chess with `chess960=True`. Result 0W-6L-2D is a stability smoke
+  only, not strength evidence; no Elo change is claimed.
+- Differential perft checks during development: 960/960 Chess960 start
+  positions depth 1, 800 random/synthetic positions depth 2, 50 depth-3
+  positions, and fixed castling edge FENs depth 3 matched python-chess.
+
 ## 4.0 — C-02 stalemate correctness guards and release hardening (2026-12-26)
 
 ### Correctness
